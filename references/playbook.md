@@ -1,0 +1,92 @@
+# 操作手册（Playbook）
+
+约定：`TV=scripts/tv.sh`（同目录脚本，`bash scripts/tv.sh …`）；`ADB=$HOME/Library/Android/cyt/platform-tools/adb`；`IP=192.168.31.5`；`REPO=cleanyourtv-living`。
+
+## 阶段 0：连接与基线（只读）
+```bash
+$ADB connect $IP:5555 && $ADB devices
+bash $TV preflight          # 记下 sdk/model/abi/分辨率/内存
+bash $TV backup             # -> private/backups/tv-YYYYmmdd-HHMMSS/
+```
+向用户确认：电视上「帐号与安全 → ADB 调试 → 允许」+「无线 ADB」已开；IP 变了就 `connect <新IP>`。
+注意：重启后无线 ADB 会关，需要用户重新打开。
+
+## 阶段 1：构建兼容版桌面
+```bash
+git clone https://github.com/mastermindwdx-coder/cleanyourtv-living.git
+cd cleanyourtv-living && git apply -p1 <skill>/assets/cleanyourtv-android6.patch
+# 按需改 launcher/app/src/main/res/values/config.xml：dock_apps / library_apps / stock_home_redirect / home_long_press_home / reduced_motion
+cd launcher
+echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties
+JAVA_HOME="$HOME/Library/Android/cyt/jdk-17.0.21.1+2/Contents/Home" ./gradlew --offline assembleDebug -q
+ls -la app/build/outputs/apk/debug/app-debug.apk
+```
+打不开时按 `references/code-changes.md` 逐项核对；崩溃看 `$ADB logcat -d -b crash | tail -30`。
+如果目标电视 SDK ≥ 26：不套补丁、不降 minSdk，直接上游构建。
+
+## 阶段 2：安装应用与桌面
+```bash
+# 大包：先 push 再装，避免无线 adb 卡 offline
+$ADB push tencent-tv.apk /sdcard/t.apk && $ADB shell pm install -r /sdcard/t.apk && $ADB shell rm /sdcard/t.apk
+# 通用：
+bash $TV install-apk private/apk/mango-tv.apk
+```
+- 国产 TV 版不声明 LEANBACK_LAUNCHER → 必须写进 `config.xml` 两个数组并重编桌面。
+- 桌面重装（`pm install -r`）安全，不影响无障碍启用列表。
+
+## 阶段 3：启用 Home 接管与开机接管
+```bash
+bash $TV enable-a11y                         # 追加 com.gathin.tvhome/.HomeKeyService
+bash $TV status                              # a11y 行应为 1；setting 行应为 1
+$ADB shell am start -n com.gathin.tvhome/.MainActivity
+bash $TV logs 20                             # 应看到 service connected / config stockActivities=1 …
+```
+- 实体遥控器按 Home → `bash $TV logs 8` 应见 `key KEYCODE_HOME dev=5 scan=102` 后 `main resumed=true`。
+- 开机接管验证：`$ADB reboot` → 等 1–2 分钟 → 用户确认屏幕是否自动进极简桌面；读日志（重启后无线 ADB 通常已关，先在电视上重开）：
+  `bootCatch start` → `bootAttempt #0 home opened` → `bootCatch stop (ours)`。
+- 若 `HomeKeyService` 没启动/被系统清理：`bash $TV enable-a11y` 重来；`dumpsys accessibility` 应出现 `Service[label=主页键 …]`。
+
+## 阶段 4：提速
+```bash
+for k in window_animation_scale transition_animation_scale animator_duration_scale; do
+  $ADB shell settings put global $k 0.5
+done
+# 桌面 reduced_motion=true 写进 config.xml 后重编安装
+```
+可选：卸载不用的视频应用（先征得同意）：
+```bash
+$ADB uninstall com.cibn.tv        # 优酷
+$ADB uninstall com.gitvdemo.video # 爱奇艺
+```
+安装包统一归档在 `private/apk/`（tencent-tv / youku-tv / iqiyi-tv / mango-tv / cctv-tv），便于回装。
+
+## 阶段 5：测速验收
+```bash
+bash $TV speedtest
+```
+记录：桌面 Displayed（冷启动 ≤1s）、各应用冷/热 Displayed、MemAvailable、top。
+比数据更快的办法：对照 `references/device-notes.md` 的基线表。
+测前检查：`ps | grep dex2oat` 为空、前台是桌面、没有应用正在升级。
+
+## 阶段 6：收尾与告知用户
+- 可关闭：开发者选项、ADB 调试、无线 ADB。
+- 不可关：设置 → 无障碍 →「主页键」；不可卸载「主屏幕」（`com.gathin.tvhome`）。
+- 「安装未知来源的应用」留「允许」即可，方便以后 U 盘装应用。
+- 告知：不 root 无法彻底去掉开机时的小米桌面首屏，但会自动闪过；Home 键即时接管；设备重启后如需远程协助要重开 ADB。
+
+## 故障速查
+| 现象 | 首查 | 处理 |
+|---|---|---|
+| 按 Home 不跳回/开机不接管 | `bash $TV status`（a11y 是否 1） | `bash $TV enable-a11y`；不要 force-stop 桌面 |
+| 开机停在小米桌面 | `cleanhome.log` 有无 `service connected`/`bootCatch` | 服务未绑定→`enable-a11y`；绑定晚→重启再试；仍失败看是否被系统清理/权限 |
+| 打开应用转圈/ANR | `ps | grep dex2oat`、`top`、`logcat -d -b crash` | 等 dex2oat 结束（~1min）；反复 ANR 的旧/重应用考虑换版本或卸载 |
+| 应用升级后变慢/跳出 | `dumpsys package <pkg> | grep version` | 用 `bash $TV downgrade private/apk/<old>.apk` 回退（保留数据）；提醒勿点升级 |
+| 后台占用高 | `clean-apps`；`dumpsys jobscheduler | grep -i <pkg>` | 腾讯保活清不掉属正常；其余 3 个可用 `clean-apps` 清理 |
+| 桌面滑动卡 | `dumpsys gfxinfo com.gathin.tvhome`、动画缩放、reduced_motion | 确认 0.5 缩放 + `reduced_motion=true`；清后台 |
+| 无线 ADB 连不上 | 电视是否重启/休眠 | 电视上重开无线 ADB；必要时 `adb kill-server` 重连 |
+
+## 回退
+- 关闭 Home 接管：设置 → 无障碍 → 关闭「主页键」；或 `settings put secure enabled_accessibility_services <基准备份里的原值>`（`private/backups/.../a11y-services.txt`）。
+- 删桌面：`$ADB uninstall com.gathin.tvhome`（原桌面一直在，不受影响）。
+- 恢复默认 Home 选择：无需操作（系统 Home 一直是 `com.mitv.tvhome`）。
+- 恢复动画：`settings put global window_animation_scale 1`（其余同理）。
