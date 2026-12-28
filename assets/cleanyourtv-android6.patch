@@ -1,0 +1,726 @@
+diff --git a/launcher/app/build.gradle b/launcher/app/build.gradle
+index 6b30509..81f9dae 100644
+--- a/launcher/app/build.gradle
++++ b/launcher/app/build.gradle
+@@ -18,7 +18,7 @@ android {
+     defaultConfig {
+         // Opt-in identity for firmware with a package-name HOME allowlist; see docs/devices/xiaomi-mitv-aetp0-dofus.md.
+         applicationId providers.gradleProperty('launcherApplicationId').getOrElse('com.gathin.tvhome')
+-        minSdk 26
++        minSdk 23
+         targetSdk 34
+         versionCode 12
+         versionName '3.0-living.1'
+@@ -55,12 +55,14 @@ android {
+     }
+ 
+     compileOptions {
++        coreLibraryDesugaringEnabled true
+         sourceCompatibility JavaVersion.VERSION_17
+         targetCompatibility JavaVersion.VERSION_17
+     }
+ }
+ 
+ dependencies {
++    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
+     implementation 'androidx.recyclerview:recyclerview:1.3.2'
+     implementation 'androidx.dynamicanimation:dynamicanimation:1.0.0'
+     // Test only (never in the APK): plain JVM tests for the module card validators, src/test.
+diff --git a/launcher/app/src/main/AndroidManifest.xml b/launcher/app/src/main/AndroidManifest.xml
+index ab647e9..56b00a9 100644
+--- a/launcher/app/src/main/AndroidManifest.xml
++++ b/launcher/app/src/main/AndroidManifest.xml
+@@ -103,6 +103,12 @@
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+             </intent-filter>
++            <!-- Stock app lists that only show phone-style LAUNCHER apps (Xiaomi MiTV app drawer). -->
++            <intent-filter>
++                <action android:name="android.intent.action.MAIN" />
++                <category android:name="android.intent.category.LAUNCHER" />
++                <category android:name="android.intent.category.DEFAULT" />
++            </intent-filter>
+         </activity>
+ 
+         <activity android:name=".VideoWallpaperActivity" android:exported="false" android:screenOrientation="landscape" />
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/CleanBootReceiver.java b/launcher/app/src/main/java/com/gathin/tvhome/CleanBootReceiver.java
+index 0cce8a5..79936aa 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/CleanBootReceiver.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/CleanBootReceiver.java
+@@ -1,12 +1,40 @@
+ package com.gathin.tvhome;
+ 
++import android.app.AlarmManager;
++import android.app.PendingIntent;
+ import android.content.BroadcastReceiver;
+ import android.content.Context;
+ import android.content.Intent;
++import android.os.SystemClock;
++import android.util.Log;
+ 
+ public final class CleanBootReceiver extends BroadcastReceiver {
+     @Override public void onReceive(Context c, Intent i) {
+-        if (Intent.ACTION_BOOT_COMPLETED.equals(i.getAction()) || Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(i.getAction()))
++        String action = i.getAction();
++        CleanHomeController.note(c, "bootReceiver " + action + " active=" + CleanHomeMode.active(c)
++                + " stock=" + CleanHomeMode.stock(c) + " held=" + CleanHomeMode.held(c));
++        if (Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)) {
+             if (CleanHomeMode.active(c)) GuardKeep.ensureHomeKey(c);
++            return;
++        }
++        if (!Intent.ACTION_BOOT_COMPLETED.equals(action)) return;
++        if (CleanHomeMode.active(c)) GuardKeep.ensureHomeKey(c);
++        // On sets where the OEM launcher remains the system default Home, bring this Home up
++        // shortly after boot so the owner lands here instead of the stock interface.
++        // Short staggered retries cover the OEM launcher finishing its own startup later.
++        // In stock mode the owner chose the OEM interface at boot: leave it alone.
++        if (!CleanHomeMode.active(c) || CleanHomeMode.stock(c)) return;
++        Log.i("CleanBootReceiver", "BOOT_COMPLETED received; scheduling launcher bring-up");
++        AlarmManager alarms = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
++        if (alarms == null) return;
++        long now = SystemClock.elapsedRealtime();
++        long[] delays = {2500L, 5500L, 9000L};
++        for (int n = 0; n < delays.length; n++) {
++            Intent launch = new Intent(c, MainActivity.class);
++            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
++            PendingIntent pending = PendingIntent.getActivity(c, 9001 + n, launch,
++                    PendingIntent.FLAG_UPDATE_CURRENT);
++            alarms.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, now + delays[n], pending);
++        }
+     }
+ }
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/CleanHomeController.java b/launcher/app/src/main/java/com/gathin/tvhome/CleanHomeController.java
+index a5430b6..81d0cc3 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/CleanHomeController.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/CleanHomeController.java
+@@ -40,12 +40,30 @@ final class CleanHomeController {
+     private ComponentName front;
+     private boolean screenOff, down, held, stockNavigation, registered;
+     private long suppressBroadcastUntil, lastLaunch = Long.MIN_VALUE / 2;
++    /** Boot hand-over: after boot, bring Home up by itself while the OEM launcher is still in front. */
++    private static final long BOOT_CATCH_WINDOW_MS = 3 * 60 * 1000L;
++    private static final long[] BOOT_ATTEMPTS_MS = {1200, 2500, 4000, 6500, 9500, 14000, 20000, 28000, 40000, 55000, 75000, 100000};
++    private boolean bootCatch;
++    private int bootAttemptIndex;
++    private String lastLoggedFront = "";
++    private final Runnable bootAttempt = new Runnable() {
++        @Override public void run() {
++            if (!bootCatch) return;
++            if (!CleanHomeMode.active(service) || CleanHomeMode.stock(service)) { stopBootCatch("mode"); return; }
++            if (screenOff || !unlocked()) { scheduleNextBootAttempt(); return; }
++            if (ourFront()) { stopBootCatch("ours"); return; }
++            probeFront();
++            boolean wasStock = stockFront(), launched = openHome();
++            log("bootAttempt #" + bootAttemptIndex + " stock=" + wasStock + " launch=" + launched + " front=" + frontName());
++            scheduleNextBootAttempt();
++        }
++    };
+     private final Runnable expiry = () -> { if (!presses.activeAt(now())) presses.reset(); filter(); };
+     private final Runnable homeHold = () -> {
+         held = true; presses.reset(); filter();
+         service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS);
+     };
+-    private final Runnable settle = () -> { probeFront(); filter(); takeOver(); };
++    private final Runnable settle = () -> { probeFront(); filter(); takeOver(); log("settle front=" + frontName() + " stock=" + stockFront()); };
+     private final Runnable navigationRepeat = new Runnable() {
+         @Override public void run() {
+             if (!stockNavigation || screenOff) { navigation.reset(); return; }
+@@ -60,9 +78,15 @@ final class CleanHomeController {
+             if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                 screenOff = true; mainResumed = false; front = null; cancelGesture();
+                 handler.removeCallbacks(settle); filter();
++                log("screen off");
+             } else if (Intent.ACTION_SCREEN_ON.equals(action) || Intent.ACTION_USER_UNLOCKED.equals(action)) {
+                 screenOff = !interactive();
+                 handler.removeCallbacks(settle); handler.postDelayed(settle, 1500);
++                log("signal " + action + " screenOff=" + screenOff);
++                if (!bootCatch && CleanHomeMode.active(service) && !CleanHomeMode.stock(service)
++                        && !screenOff && unlocked() && SystemClock.elapsedRealtime() < BOOT_CATCH_WINDOW_MS) {
++                    startBootCatch("signal");
++                }
+             } else if (Intent.ACTION_CLOSE_SYSTEM_DIALOGS.equals(action) && "homekey".equals(i.getStringExtra("reason"))) {
+                 if (screenOff || !unlocked() || down || now() < suppressBroadcastUntil) return;
+                 shortHome("broadcast");
+@@ -72,7 +96,10 @@ final class CleanHomeController {
+ 
+     CleanHomeController(AccessibilityService service) { this.service = service; }
+     private long now() { return SystemClock.uptimeMillis(); }
+-    private boolean unlocked() { return service.getSystemService(UserManager.class).isUserUnlocked(); }
++    private boolean unlocked() {
++        return Build.VERSION.SDK_INT < Build.VERSION_CODES.N
++                || service.getSystemService(UserManager.class).isUserUnlocked();
++    }
+     private boolean interactive() {
+         PowerManager p = service.getSystemService(PowerManager.class);
+         return p != null && p.isInteractive();
+@@ -93,7 +120,11 @@ final class CleanHomeController {
+         registered = true;
+         probeFront(); filter();
+         handler.postDelayed(settle, 1500);
+-        Log.i(TAG, "bound stock=" + CleanHomeMode.stock(service));
++        log("bound stock=" + CleanHomeMode.stock(service) + " screenOff=" + screenOff + " front=" + frontName());
++        if (CleanHomeMode.active(service) && !CleanHomeMode.stock(service) && !screenOff && unlocked()
++                && SystemClock.elapsedRealtime() < BOOT_CATCH_WINDOW_MS) {
++            startBootCatch("bind");
++        }
+     }
+     @android.annotation.SuppressLint("UnspecifiedRegisterReceiverFlag")
+     private void registerLegacySignals(IntentFilter intents) {
+@@ -108,12 +139,63 @@ final class CleanHomeController {
+     }
+     static void resumed(Context c, boolean value) {
+         mainResumed = value;
+-        if (running == null) return;
++        if (running == null) { note(c, "main resumed=" + value + " (no controller)"); return; }
+         if (value) running.front = new ComponentName(c, MainActivity.class);
+         else if (new ComponentName(c, MainActivity.class).equals(running.front)) running.front = null;
++        running.log("main resumed=" + value + " front=" + running.frontName());
++        if (value) running.stopBootCatch("ours");
+         running.filter();
+     }
+     static boolean bound() { return running != null; }
++
++    /** Writes one line to logcat and to the app's external files (readable over adb after a reboot). */
++    private void log(String msg) { note(service, msg); }
++
++    static void note(Context c, String msg) {
++        Log.i(TAG, msg);
++        try {
++            java.io.File dir = c.getFilesDir();
++            if (dir == null) return;
++            if (!dir.exists()) dir.mkdirs();
++            java.io.File f = new java.io.File(dir, "cleanhome.log");
++            if (f.length() > 128 * 1024) f.delete();
++            java.io.FileWriter w = new java.io.FileWriter(f, true);
++            try {
++                w.append(new java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(new java.util.Date()))
++                        .append(" up=").append(String.valueOf(SystemClock.elapsedRealtime() / 1000))
++                        .append(' ').append(msg).append('\n');
++            } finally { w.close(); }
++        } catch (Exception ignored) { }
++    }
++
++    private String frontName() {
++        return front == null ? "none" : front.flattenToShortString();
++    }
++
++    /** After boot, bring Home up by itself even if no window event for the OEM launcher arrives. */
++    private void startBootCatch(String why) {
++        if (bootCatch) return;
++        bootCatch = true; bootAttemptIndex = 0;
++        log("bootCatch start (" + why + ")");
++        filter();
++        handler.postDelayed(bootAttempt, BOOT_ATTEMPTS_MS[0]);
++    }
++
++    private void scheduleNextBootAttempt() {
++        handler.removeCallbacks(bootAttempt);
++        if (!bootCatch) return;
++        bootAttemptIndex++;
++        if (bootAttemptIndex >= BOOT_ATTEMPTS_MS.length) { stopBootCatch("exhausted"); return; }
++        handler.postDelayed(bootAttempt, BOOT_ATTEMPTS_MS[bootAttemptIndex]);
++    }
++
++    private void stopBootCatch(String why) {
++        if (!bootCatch) return;
++        bootCatch = false;
++        handler.removeCallbacks(bootAttempt);
++        log("bootCatch stop (" + why + ")");
++        filter();
++    }
+     private void probeFront() {
+         if (screenOff || !unlocked()) return;
+         if (mainResumed) { front = new ComponentName(service, MainActivity.class); return; }
+@@ -136,7 +218,7 @@ final class CleanHomeController {
+         stockNavigation = !screenOff && CleanHomeMode.active(service) && CleanHomeMode.stock(service) && stockFront();
+         if (!stockNavigation) stopNavigation();
+         boolean wanted = !screenOff && CleanHomeMode.active(service)
+-                && (ourFront() || stockNavigation || presses.activeAt(now()));
++                && (ourFront() || stockNavigation || presses.activeAt(now()) || bootCatch);
+         AccessibilityServiceInfo info = service.getServiceInfo();
+         if (info == null) return;
+         int flag = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS;
+@@ -153,7 +235,10 @@ final class CleanHomeController {
+         front = candidate;
+         if (!service.getPackageName().equals(front.getPackageName())) mainResumed = false;
+         if (!stockFront() && !ourFront()) { presses.reset(); stopNavigation(); }
++        String name = frontName();
++        if (!name.equals(lastLoggedFront)) { lastLoggedFront = name; log("window " + name + " stock=" + stockFront()); }
+         filter(); takeOver();
++        if (bootCatch && ourFront()) stopBootCatch("ours");
+     }
+     private void takeOver() {
+         if (CleanHomeMode.active(service) && !CleanHomeMode.stock(service) && !screenOff && unlocked() && stockFront()) openHome();
+@@ -165,8 +250,8 @@ final class CleanHomeController {
+             // Normal task, never CATEGORY_HOME: the firmware retains the original Home owner.
+             service.startActivity(new Intent(service, MainActivity.class).setAction(Intent.ACTION_MAIN)
+                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
+-            lastLaunch = now(); return true;
+-        } catch (RuntimeException e) { Log.w(TAG, "Home launch refused", e); return false; }
++            lastLaunch = now(); log("openHome launched"); return true;
++        } catch (RuntimeException e) { Log.w(TAG, "Home launch refused", e); log("openHome refused " + e); return false; }
+     }
+     private boolean stockHome() {
+         suppressBroadcastUntil = now() + 300;
+@@ -197,6 +282,11 @@ final class CleanHomeController {
+     boolean key(KeyEvent e) {
+         if (!CleanHomeMode.active(service) || screenOff) return false;
+         int code = e.getKeyCode();
++        if (e.getDeviceId() == KeyCharacterMap.VIRTUAL_KEYBOARD) return false;
++        if (bootCatch && code != KeyEvent.KEYCODE_HOME && code != KeyEvent.KEYCODE_POWER && code != KeyEvent.KEYCODE_WAKEUP) {
++            // The owner is using the remote on the stock interface: don't pull the screen away later.
++            handler.post(() -> stopBootCatch("key " + code));
++        }
+         if (code != KeyEvent.KEYCODE_HOME) {
+             // No Binder lookup in this path: acknowledge before the system's 500 ms filter timeout.
+             if (e.getAction() == KeyEvent.ACTION_DOWN && presses.count > 0) { presses.reset(); handler.post(this::filter); }
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/CleanHomeMode.java b/launcher/app/src/main/java/com/gathin/tvhome/CleanHomeMode.java
+index 97359dd..4640769 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/CleanHomeMode.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/CleanHomeMode.java
+@@ -4,6 +4,7 @@ import android.content.Context;
+ import android.content.SharedPreferences;
+ import android.content.pm.PackageManager;
+ import android.database.ContentObserver;
++import android.os.Build;
+ import android.os.Handler;
+ import android.os.Looper;
+ import android.provider.Settings;
+@@ -12,7 +13,9 @@ import android.provider.Settings;
+ final class CleanHomeMode {
+     private static ContentObserver adbObserver;
+     static SharedPreferences prefs(Context c) {
+-        return c.createDeviceProtectedStorageContext().getSharedPreferences("clean_home", Context.MODE_PRIVATE);
++        Context storage = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
++                ? c.createDeviceProtectedStorageContext() : c;
++        return storage.getSharedPreferences("clean_home", Context.MODE_PRIVATE);
+     }
+     static boolean held(Context c) { return prefs(c).getBoolean("clean_restore_hold", false); }
+     static boolean active(Context c) { return prefs(c).getBoolean("enabled", false) && !held(c); }
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/GuardKeep.java b/launcher/app/src/main/java/com/gathin/tvhome/GuardKeep.java
+index eb344b4..5f7c848 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/GuardKeep.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/GuardKeep.java
+@@ -8,6 +8,7 @@ import android.content.Context;
+ import android.content.Intent;
+ import android.content.IntentFilter;
+ import android.content.pm.PackageManager;
++import android.os.Build;
+ import android.os.PowerManager;
+ import android.os.UserManager;
+ import android.provider.Settings;
+@@ -36,7 +37,7 @@ final class GuardKeep {
+ 
+     static boolean offInStandby(Context context) {
+         UserManager users = context.getSystemService(UserManager.class);
+-        if (users != null && !users.isUserUnlocked()) return false;
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && users != null && !users.isUserUnlocked()) return false;
+         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_OFF, false);
+     }
+ 
+@@ -89,7 +90,8 @@ final class GuardKeep {
+     /** Drops the service from the list and puts it back on the next SCREEN_ON. The process has to stay up. */
+     static void stepOut(AccessibilityService service) {
+         watchScreenOn(service.getApplicationContext());
+-        service.disableSelf();
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) service.disableSelf();
++        else service.stopSelf();
+     }
+ 
+     private static void watchScreenOn(Context app) {
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/GuardRevival.java b/launcher/app/src/main/java/com/gathin/tvhome/GuardRevival.java
+index e807976..2c7fd5a 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/GuardRevival.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/GuardRevival.java
+@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.IntentFilter;
++import android.os.Build;
+ import android.os.UserManager;
+ import android.service.notification.NotificationListenerService;
+ 
+@@ -20,7 +21,7 @@ public class GuardRevival extends NotificationListenerService {
+     @Override
+     public void onListenerConnected() {
+         UserManager users = getSystemService(UserManager.class);
+-        if (users != null && !users.isUserUnlocked()) {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && users != null && !users.isUserUnlocked()) {
+             if (unlocked != null) return;
+             unlocked = new BroadcastReceiver() {
+                 @Override
+@@ -30,7 +31,7 @@ public class GuardRevival extends NotificationListenerService {
+                 }
+             };
+             registerReceiver(unlocked, new IntentFilter(Intent.ACTION_USER_UNLOCKED));
+-            if (users.isUserUnlocked()) {
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && users.isUserUnlocked()) {
+                 stopWaiting();
+                 GuardKeep.ensureHomeKey(this);
+             }
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/HomeKeyService.java b/launcher/app/src/main/java/com/gathin/tvhome/HomeKeyService.java
+index 720ea74..fd427b1 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/HomeKeyService.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/HomeKeyService.java
+@@ -18,6 +18,7 @@ import android.os.UserManager;
+ import android.content.pm.PackageManager;
+ import android.content.pm.ResolveInfo;
+ import android.provider.Settings;
++import android.view.KeyCharacterMap;
+ import android.view.KeyEvent;
+ import android.view.ViewConfiguration;
+ import android.view.accessibility.AccessibilityEvent;
+@@ -93,11 +94,46 @@ public class HomeKeyService extends AccessibilityService {
+     private boolean steppingOut;
+     /** The bound helper, so the opt-in broadcast can arm it without waiting for a new connection. */
+     private static HomeKeyService running;
++    /** Boot hand-over with stock_home_redirect: the stock home is already in front before this service is
++     *  bound after boot, so no window event for it arrives (#1116) and Android 6 has no BOOT_COUNT. Retry. */
++    private static final long BOOT_CATCH_WINDOW_MS = 3 * 60 * 1000L;
++    private static final long[] BOOT_ATTEMPTS_MS = {500, 1000, 1700, 2600, 3800, 5500, 8000, 11000, 15000, 20000, 27000, 36000, 50000, 70000, 95000, 125000};
++    private boolean bootCatch;
++    private int bootAttemptIndex;
++    private long bootCatchStart;
++
++    private final Runnable bootAttempt = new Runnable() {
++        @Override public void run() {
++            if (!bootCatch || running != HomeKeyService.this) return;
++            if (stockHome.isEmpty()) { stopBootCatch("no-stock"); return; }
++            openHome();
++            CleanHomeController.note(HomeKeyService.this, "bootAttempt #" + bootAttemptIndex + " home opened");
++            bootAttemptIndex++;
++            if (bootAttemptIndex >= BOOT_ATTEMPTS_MS.length) { stopBootCatch("exhausted"); return; }
++            long next = BOOT_ATTEMPTS_MS[bootAttemptIndex] - (SystemClock.elapsedRealtime() - bootCatchStart);
++            handler.postDelayed(this, Math.max(200, next));
++        }
++    };
++
++    private void startBootCatch() {
++        if (bootCatch) return;
++        bootCatch = true; bootAttemptIndex = 0; bootCatchStart = SystemClock.elapsedRealtime();
++        CleanHomeController.note(this, "bootCatch start stockActivities=" + stockHome.size());
++        handler.postDelayed(bootAttempt, BOOT_ATTEMPTS_MS[0]);
++    }
++
++    private void stopBootCatch(String why) {
++        if (!bootCatch) return;
++        bootCatch = false;
++        handler.removeCallbacks(bootAttempt);
++        CleanHomeController.note(this, "bootCatch stop (" + why + ")");
++    }
+ 
+     @Override
+     protected void onServiceConnected() {
+         super.onServiceConnected();
+         running = this;
++        CleanHomeController.note(this, "service connected active=" + CleanHomeMode.active(this));
+         if (CleanHomeMode.active(this)) {
+             custom = new CleanHomeController(this);
+             custom.connect();
+@@ -108,7 +144,7 @@ public class HomeKeyService extends AccessibilityService {
+         // locked at boot, writes accessibility_enabled=0 and, on TCL G03 firmware, never binds it after the
+         // unlock. Config.load reads credential-protected storage, so wait for the unlock before reading it.
+         UserManager users = getSystemService(UserManager.class);
+-        if (users.isUserUnlocked()) {
++        if (users == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.N || users.isUserUnlocked()) {
+             loadConfig();
+             return;
+         }
+@@ -121,7 +157,7 @@ public class HomeKeyService extends AccessibilityService {
+         };
+         registerReceiver(unlockReceiver, new IntentFilter(Intent.ACTION_USER_UNLOCKED));
+         // The unlock may have happened between the check and the registration.
+-        if (users.isUserUnlocked()) {
++        if (users == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.N || users.isUserUnlocked()) {
+             stopWaitingForUnlock();
+             loadConfig();
+         }
+@@ -143,6 +179,7 @@ public class HomeKeyService extends AccessibilityService {
+ 
+     @Override
+     public void onDestroy() {
++        if (bootCatch) { bootCatch = false; handler.removeCallbacks(bootAttempt); }
+         if (custom != null) custom.destroy();
+         if (running == this) running = null;
+         stopWaitingForUnlock();
+@@ -234,6 +271,9 @@ public class HomeKeyService extends AccessibilityService {
+             setServiceInfo(info);
+         }
+         if (!stockHome.isEmpty() || !powerOnLiveTv.isEmpty()) probeAtBoot();
++        CleanHomeController.note(this, "config stockActivities=" + stockHome.size() + " stock=" + stockHomePackage
++                + " keyFilter=" + config.keyFilter + " longPress=" + homeLongPressHome);
++        if (!stockHome.isEmpty() && !bootCatch && SystemClock.elapsedRealtime() < BOOT_CATCH_WINDOW_MS) startBootCatch();
+         armStandbyExit();
+         holdAppKeys = RemoteKeys.parseHoldAppKeys(config.appKeys);
+         holdAppScancodes = RemoteKeys.parseHoldAppScancodes(config.appKeys);
+@@ -261,6 +301,19 @@ public class HomeKeyService extends AccessibilityService {
+     @Override
+     protected boolean onKeyEvent(KeyEvent event) {
+         if (custom != null) return custom.key(event);
++        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0
++                && event.getDeviceId() != KeyCharacterMap.VIRTUAL_KEYBOARD
++                && (event.getKeyCode() < KeyEvent.KEYCODE_DPAD_UP || event.getKeyCode() > KeyEvent.KEYCODE_DPAD_CENTER)) {
++            // Which keys reach the helper from the real remote (Home in particular), for key-filter checks.
++            CleanHomeController.note(this, "key " + KeyEvent.keyCodeToString(event.getKeyCode())
++                    + " dev=" + event.getDeviceId() + " scan=" + event.getScanCode());
++        }
++        if (bootCatch && event.getAction() == KeyEvent.ACTION_DOWN
++                && event.getKeyCode() != KeyEvent.KEYCODE_POWER && event.getKeyCode() != KeyEvent.KEYCODE_WAKEUP
++                && event.getDeviceId() != KeyCharacterMap.VIRTUAL_KEYBOARD) {
++            // The owner is using the remote on the stock interface: don't pull the screen away later.
++            stopBootCatch("key " + event.getKeyCode());
++        }
+         // power_on_home: the first key after power-on hands the TV to the user (power and wake keys don't count).
+         if (powerOnUntil != 0 && event.getAction() == KeyEvent.ACTION_DOWN
+                 && event.getKeyCode() != KeyEvent.KEYCODE_POWER && event.getKeyCode() != KeyEvent.KEYCODE_WAKEUP) {
+@@ -286,8 +339,10 @@ public class HomeKeyService extends AccessibilityService {
+         if (RemoteKeys.handle(this, event, inFront(appKeys, frontAppKeys, event.getKeyCode()),
+                 holdAppKeys.get(event.getKeyCode()))) return true;
+         // home_long_press_home: Android never sees the Home key, so a held press cannot turn into ALL_APPS.
++        // Open on the press itself: waiting for the release (or for the stock home's window event) adds
++        // the hold time or the stock launcher's whole start-up to every trip back to Home.
+         if (homeLongPressHome && event.getKeyCode() == KeyEvent.KEYCODE_HOME) {
+-            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) openHome();
++            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) openHome();
+             return true;
+         }
+         if (event.getKeyCode() == KeyEvent.KEYCODE_HOME && !stockHome.isEmpty()) {
+@@ -310,6 +365,11 @@ public class HomeKeyService extends AccessibilityService {
+     public void onAccessibilityEvent(AccessibilityEvent event) {
+         if (custom != null) { custom.window(event); return; }
+         if (event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
++        if (bootCatch && event.getPackageName() != null) {
++            String pkg = event.getPackageName().toString();
++            if (getPackageName().equals(pkg)) stopBootCatch("ours");
++            else if (!stockHomePackage.equals(pkg)) stopBootCatch("other " + pkg);
++        }
+         // app_keys "front:" entries: only activities count, so a toast or the volume bar doesn't change the app in front.
+         if ((!frontAppKeys.isEmpty() || !frontAppScancodes.isEmpty())
+                 && event.getPackageName() != null && event.getClassName() != null) {
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/MainActivity.java b/launcher/app/src/main/java/com/gathin/tvhome/MainActivity.java
+index e826c60..373a1bc 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/MainActivity.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/MainActivity.java
+@@ -440,7 +440,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         ambient = findViewById(R.id.ambient);
+         // The glow is one bitmap, so its alpha can be applied while drawing it. Otherwise every frame of
+         // a fade renders it into a full-screen offscreen buffer first.
+-        ambient.forceHasOverlappingRendering(false);
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) ambient.forceHasOverlappingRendering(false);
+         ambientGlow = cfg.ambientGlow;
+         appGlow = cfg.appGlow;
+         if (!ambientGlow) ambient.setVisibility(View.GONE);
+@@ -448,7 +448,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         hero = findViewById(R.id.hero);
+         // The hero is now a group (name, and the cinematic lines): without this every fade of the default
+         // shelf would render it through an offscreen buffer first, as the glow above notes.
+-        hero.forceHasOverlappingRendering(false);
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) hero.forceHasOverlappingRendering(false);
+         heroMeta = findViewById(R.id.heroMeta);
+         heroDots = findViewById(R.id.heroDots);
+         heroArt = findViewById(R.id.heroArt);
+@@ -833,7 +833,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         TvInputManager tim = (TvInputManager) getSystemService(TV_INPUT_SERVICE);
+         if (tim != null) tim.registerCallback(inputCallback, handler);
+         if (cm != null) {
+-            cm.registerDefaultNetworkCallback(networkCallback);
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) cm.registerDefaultNetworkCallback(networkCallback);
+             cm.registerNetworkCallback(new NetworkRequest.Builder()
+                     .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                     .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+@@ -1084,13 +1084,32 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         }
+     }
+ 
++    /** API 24+ LocaleList; Android 6 uses the single configuration.locale. */
++    private Locale primaryLocale() {
++        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
++                ? getResources().getConfiguration().getLocales().get(0)
++                : getResources().getConfiguration().locale;
++    }
++
++    /** API 24+ TvInputInfo.isHidden; older TVs have no per-input hide flag. */
++    private boolean inputHidden(TvInputInfo info) {
++        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && info.isHidden(this);
++    }
++
++    /** API 24+ TvInputInfo.loadCustomLabel; older TVs fall back to the standard label. */
++    private CharSequence inputCustomLabel(TvInputInfo info) {
++        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N ? info.loadCustomLabel(this) : null;
++    }
++
+     /** True when PackageManager reports apps changed since the last rebuild (one binder call). */
+     private boolean packagesChangedSinceRebuild() {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true; // API 26+ only; packageReceiver still marks tiles stale
+         ChangedPackages changed = getPackageManager().getChangedPackages(packageSequence);
+         return changed != null && !changed.getPackageNames().isEmpty();
+     }
+ 
+     private int currentPackageSequence(int since) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return since;
+         ChangedPackages changed = getPackageManager().getChangedPackages(since);
+         return changed != null ? changed.getSequenceNumber() : since;
+     }
+@@ -1222,8 +1241,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         TvInputManager tim = (TvInputManager) getSystemService(TV_INPUT_SERVICE);
+         if (tim != null) tim.unregisterCallback(inputCallback);
+         if (cm != null) {
+-            cm.unregisterNetworkCallback(networkCallback);
+-            cm.unregisterNetworkCallback(vpnCallback);
++            // API 24+ registerDefaultNetworkCallback is skipped on older TVs; unregistering it there throws.
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
++                try { cm.unregisterNetworkCallback(networkCallback); }
++                catch (IllegalArgumentException ignored) { }
++            }
++            try { cm.unregisterNetworkCallback(vpnCallback); }
++            catch (IllegalArgumentException ignored) { }
+         }
+     }
+ 
+@@ -1804,7 +1828,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         heroDots.setVisibility(heroDotsShown ? View.VISIBLE : View.GONE);
+         heroArt.setVisibility(heroArtAlpha > 0f ? View.VISIBLE : View.GONE);
+         // One stretched bitmap: apply its alpha while drawing instead of through an offscreen buffer.
+-        heroArt.forceHasOverlappingRendering(false);
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) heroArt.forceHasOverlappingRendering(false);
+         if (scrimPercent <= 0) return;   // cinematic_scrim 0: no scrim at all
+         View scrim = findViewById(R.id.heroScrim);
+         Drawable shade = scrimDrawable();
+@@ -2115,7 +2139,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         if (mem != null) appendStat(line, getString(R.string.stats_memory, mem[0], mem[1]));
+         String free = formatGb(getResources(), Environment.getDataDirectory().getFreeSpace());
+         if (!free.isEmpty()) appendStat(line, getString(R.string.stats_storage, free));
+-        return StatsText.forLocale(line.toString(), getResources().getConfiguration().getLocales().get(0));
++        return StatsText.forLocale(line.toString(), primaryLocale());
+     }
+ 
+     // -1: need another sample. -2: this source cannot be read (Android 9 hides /proc/stat from apps).
+@@ -2494,7 +2518,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         // Spain (es-ES) and Catalan: "Buenas tardes" into the evening; "Buenas noches" from 21.
+         // Latin American Spanish (es-MX, es-AR, …) keeps the default hours: evening strings are also
+         // «Buenas noches», and there «Buenas noches» from ~17 matches local use better than Spain's 21.
+-        Locale locale = getResources().getConfiguration().getLocales().get(0);
++        Locale locale = primaryLocale();
+         String lang = locale.getLanguage();
+         String country = locale.getCountry();
+         if ("in".equals(lang) || "id".equals(lang)) {
+@@ -2861,7 +2885,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         if (!any && tim != null) {
+             for (TvInputInfo info : tim.getTvInputList()) {
+                 // Inputs hidden in Settings > Inputs are left out of the menu, so they don't count here either.
+-                if (info.isPassthroughInput() && !info.isHidden(this)) {
++                if (info.isPassthroughInput() && !inputHidden(info)) {
+                     any = true;
+                     break;
+                 }
+@@ -3040,7 +3064,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+             for (TvInputInfo info : inputs) {
+                 String parent = info.getParentId();
+                 if (parent == null || !inputIds.contains(parent)) continue;
+-                if (!info.isPassthroughInput() || info.isHidden(this)) continue;
++                if (!info.isPassthroughInput() || inputHidden(info)) continue;
+                 List<TvInputInfo> onPort = cecDevices.get(parent);
+                 if (onPort == null) cecDevices.put(parent, onPort = new ArrayList<>());
+                 onPort.add(info);
+@@ -3078,7 +3102,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+                     }
+                 }
+                 // Inputs hidden in the TV's Settings > Inputs stay out of the menu too.
+-                if (!info.isPassthroughInput() || info.isHidden(this)) continue;
++                if (!info.isPassthroughInput() || inputHidden(info)) continue;
+                 // input_sources can leave out ports the board reports but the set does not have ("HW8=-").
+                 if (Integer.valueOf(-1).equals(mappedSource(info.getId()))) continue;
+                 // A CEC device's row is added with its port, below.
+@@ -3087,7 +3111,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+                 String label = l == null ? info.getId() : l.toString();
+                 boolean hdmi = info.getType() == TvInputInfo.TYPE_HDMI;
+                 if (hdmi && !label.toUpperCase(Locale.ROOT).contains("HDMI")) label = "HDMI " + label;
+-                CharSequence custom = InputNames.tidy(info.loadCustomLabel(this));
++                CharSequence custom = InputNames.tidy(inputCustomLabel(info));
+                 boolean named = custom != null && custom.length() > 0 && !custom.toString().equals(label);
+                 if (!hdmi && rows.getChildCount() > 0 && !sawNonHdmi) addSeparator(rows);
+                 if (!hdmi) sawNonHdmi = true;
+@@ -3097,7 +3121,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+                     // Settings > Inputs), then the port. Opening the device's input also makes it the CEC
+                     // active source, which wakes it.
+                     for (TvInputInfo device : devices) {
+-                        CharSequence name = InputNames.tidy(device.loadCustomLabel(this));
++                        CharSequence name = InputNames.tidy(inputCustomLabel(device));
+                         if (name == null || name.length() == 0) name = named ? custom : device.loadLabel(this);
+                         String deviceLabel = name == null || name.length() == 0 ? label : name + " \u00B7 " + label;
+                         final String deviceId = device.getId();
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/UiFont.java b/launcher/app/src/main/java/com/gathin/tvhome/UiFont.java
+index 9cc7ccc..10fa2b6 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/UiFont.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/UiFont.java
+@@ -1,6 +1,7 @@
+ package com.gathin.tvhome;
+ 
+ import android.content.Context;
++import android.os.Build;
+ import android.content.res.Resources;
+ import android.graphics.Typeface;
+ import android.util.TypedValue;
+@@ -17,7 +18,10 @@ final class UiFont {
+         TypedValue value = new TypedValue();
+         res.getValue(fontString, value, true);
+         String name = String.valueOf(value.string);
+-        if (name.startsWith("res/")) return res.getFont(value.resourceId);
++        if (name.startsWith("res/")) {
++            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
++                    ? res.getFont(value.resourceId) : Typeface.DEFAULT;
++        }
+         return Typeface.create(name, Typeface.NORMAL);
+     }
+ }
+diff --git a/launcher/app/src/main/res/values/config.xml b/launcher/app/src/main/res/values/config.xml
+index 507ad7d..5858e25 100644
+--- a/launcher/app/src/main/res/values/config.xml
++++ b/launcher/app/src/main/res/values/config.xml
+@@ -17,6 +17,9 @@
+ 
+     <!-- Apps pinned to the dock row at the bottom, in this order. Missing apps are skipped. -->
+     <string-array name="dock_apps">
++        <item>com.ktcp.svideo</item>
++        <item>com.starcor.mango</item>
++        <item>com.newtv.cboxtv</item>
+     </string-array>
+     <!-- With fewer dock_apps than columns (or a dock app that is not installed), the free dock slots take
+          the first grid apps, so the dock never shows a gap. false leaves them empty (#162); a theme can
+@@ -197,7 +200,7 @@
+          com.xgimi.xrmservice does, on every one of its remote keys, power included (docs/TROUBLESHOOTING.md).
+          Whenever that launcher's home screen comes up anyway, HomeKeyService (HOME_KEY_SERVICE=1) sends the TV
+          straight back here. A theme's config.json can set it too. Leave empty to omit. -->
+-    <string name="stock_home_redirect" translatable="false"></string>
++    <string name="stock_home_redirect" translatable="false">com.mitv.tvhome</string>
+ 
+     <!-- For TVs whose firmware opens the Live TV app (live_tv_package) by itself at every power-on, with no setting
+          to change it (Changhong / Homwee boards start com.mediatek.wwtv.tvcenter from its own boot receiver, which
+@@ -218,7 +221,7 @@
+          there. HomeKeyService (HOME_KEY_SERVICE=1) then takes the Home key itself and opens Home on release. Needs
+          key_filter, so held keys such as Volume Up/Down stop repeating (confirmed on that Philips; single presses
+          still step). A theme's config.json can set it too. Off by default. -->
+-    <bool name="home_long_press_home">false</bool>
++    <bool name="home_long_press_home">true</bool>
+ 
+     <!-- Show the Solar Hijri (Shamsi) date used in Iran and Afghanistan, e.g. "27 Mehr 1405", above the
+          Gregorian date. -->
+@@ -376,6 +379,9 @@
+          (many China-market TVs, e.g. Coocaa 8R145), a fresh Home with app_library on would otherwise be
+          nearly empty. Empty (off) by default, so existing setups change nothing. -->
+     <string-array name="library_apps" translatable="false">
++        <item>com.ktcp.svideo</item>
++        <item>com.starcor.mango</item>
++        <item>com.newtv.cboxtv</item>
+     </string-array>
+ 
+     <!-- Module cards: an app that declares a card (docs/specs/card.md) can stand in for its tile with its own
+@@ -387,7 +393,7 @@
+          slides with no bounce and settles within 5 frames, every animation lasts 90 ms or less, names, top
+          shelf, glow and highlight appear instead of fading, and there is no tile entrance. Set it
+          here or with "reduced_motion": true in a theme's config.json; false keeps the normal motion. -->
+-    <bool name="reduced_motion">false</bool>
++    <bool name="reduced_motion">true</bool>
+ 
+     <!-- The glass highlight springs past the tile it moves to and the focused tile zooms past its size
+          before settling. false: both go straight there, with no bounce, while scrolling stays smooth
