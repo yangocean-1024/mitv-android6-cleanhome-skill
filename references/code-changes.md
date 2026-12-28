@@ -12,7 +12,7 @@
 - `MainActivity` 增加普通 `MAIN/LAUNCHER/DEFAULT` intent-filter（保留 `HOME` 与 `LEANBACK_LAUNCHER`），让小米「我的应用」能列出「主屏幕」，可作为手动兜底入口。
 
 ## 3. `res/values/config.xml`
-- `dock_apps` = 实际安装并要展示的包名（例：`com.ktcp.svideo`、`com.starcor.mango`、`com.newtv.cboxtv`）；`library_apps` 同值。
+- `dock_apps` = 实际安装并要展示的包名（例：`com.ktcp.svideo`、`com.starcor.mango`、`com.newtv.cboxtv`、`com.xiaomi.mitv.smartshare`）；`library_apps` 同值。系统「无线投屏」被停用时先用 `scripts/tv.sh restore-sysapp` 恢复，再加入数组才会在 Dock 出现。
 - `stock_home_redirect` = `com.mitv.tvhome`（引导 `HomeKeyService` 识别原桌面并在其出现时把极简桌面拉回）。
 - `home_long_press_home` = `true`（Home 键由 `HomeKeyService` 直接拦截）。
 - `reduced_motion` = `true`（降动效，弱机提速；观感保持玻璃样式不变）。

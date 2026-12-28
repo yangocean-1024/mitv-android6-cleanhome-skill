@@ -674,20 +674,21 @@ index 9cc7ccc..10fa2b6 100644
      }
  }
 diff --git a/launcher/app/src/main/res/values/config.xml b/launcher/app/src/main/res/values/config.xml
-index 507ad7d..5858e25 100644
+index 507ad7d..d375fbf 100644
 --- a/launcher/app/src/main/res/values/config.xml
 +++ b/launcher/app/src/main/res/values/config.xml
-@@ -17,6 +17,9 @@
+@@ -17,6 +17,10 @@
  
      <!-- Apps pinned to the dock row at the bottom, in this order. Missing apps are skipped. -->
      <string-array name="dock_apps">
 +        <item>com.ktcp.svideo</item>
 +        <item>com.starcor.mango</item>
 +        <item>com.newtv.cboxtv</item>
++        <item>com.xiaomi.mitv.smartshare</item>
      </string-array>
      <!-- With fewer dock_apps than columns (or a dock app that is not installed), the free dock slots take
           the first grid apps, so the dock never shows a gap. false leaves them empty (#162); a theme can
-@@ -197,7 +200,7 @@
+@@ -197,7 +201,7 @@
           com.xgimi.xrmservice does, on every one of its remote keys, power included (docs/TROUBLESHOOTING.md).
           Whenever that launcher's home screen comes up anyway, HomeKeyService (HOME_KEY_SERVICE=1) sends the TV
           straight back here. A theme's config.json can set it too. Leave empty to omit. -->
@@ -696,7 +697,7 @@ index 507ad7d..5858e25 100644
  
      <!-- For TVs whose firmware opens the Live TV app (live_tv_package) by itself at every power-on, with no setting
           to change it (Changhong / Homwee boards start com.mediatek.wwtv.tvcenter from its own boot receiver, which
-@@ -218,7 +221,7 @@
+@@ -218,7 +222,7 @@
           there. HomeKeyService (HOME_KEY_SERVICE=1) then takes the Home key itself and opens Home on release. Needs
           key_filter, so held keys such as Volume Up/Down stop repeating (confirmed on that Philips; single presses
           still step). A theme's config.json can set it too. Off by default. -->
@@ -705,17 +706,18 @@ index 507ad7d..5858e25 100644
  
      <!-- Show the Solar Hijri (Shamsi) date used in Iran and Afghanistan, e.g. "27 Mehr 1405", above the
           Gregorian date. -->
-@@ -376,6 +379,9 @@
+@@ -376,6 +380,10 @@
           (many China-market TVs, e.g. Coocaa 8R145), a fresh Home with app_library on would otherwise be
           nearly empty. Empty (off) by default, so existing setups change nothing. -->
      <string-array name="library_apps" translatable="false">
 +        <item>com.ktcp.svideo</item>
 +        <item>com.starcor.mango</item>
 +        <item>com.newtv.cboxtv</item>
++        <item>com.xiaomi.mitv.smartshare</item>
      </string-array>
  
      <!-- Module cards: an app that declares a card (docs/specs/card.md) can stand in for its tile with its own
-@@ -387,7 +393,7 @@
+@@ -387,7 +395,7 @@
           slides with no bounce and settles within 5 frames, every animation lasts 90 ms or less, names, top
           shelf, glow and highlight appear instead of fading, and there is no tile entrance. Set it
           here or with "reduced_motion": true in a theme's config.json; false keeps the normal motion. -->

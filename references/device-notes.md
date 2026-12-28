@@ -7,16 +7,21 @@
 - 无线 ADB：`<电视IP>:5555`（本例 `192.168.31.5`）；**每次重启电视后需在电视上重新打开无线 ADB**
 - 工具链：adb `~/Library/Android/cyt/platform-tools/adb`，JDK 17 `~/Library/Android/cyt/jdk-17.0.21.1+2/Contents/Home`，SDK `~/Library/Android/sdk`（platforms;android-36、build-tools;35.0.0、aapt2）
 
-## 已装应用（最终保留 3 个视频 + 桌面）
+## 已装应用（最终保留 3 个视频 + 系统无线投屏 + 桌面）
 | 应用 | 包名 | 版本 | 入口 Activity |
 |---|---|---|---|
 | 极简桌面（主屏幕） | `com.gathin.tvhome` | 3.0-living.1（debug） | `.MainActivity` |
 | 腾讯 云视听极光极速版 | `com.ktcp.svideo` | 4.7.2.30000 | `com.ktcp.video.activity.OpenJumpActivity`（落地 `HomeActivity`） |
 | 芒果 TV | `com.starcor.mango` | 最终 7.1.701.383.3（旧版）；新版 7.2.302 会跳出 | `com.mgtv.tv.jump.view.ActionParseActivity`（落地 `ChannelHomeActivity` / `VodDynamicActivity`） |
 | 央视频 TV 轻量版 | `com.newtv.cboxtv` | 5.9.8 | `tv.newtv.cboxtv.SplashActivity`（落地 `MainActivity`） |
+| 小米无线投屏（系统） | `com.xiaomi.mitv.smartshare` | 1.8.79 / 1.8.92-20220125（两处版本号） | `com.xiaomi.mitv.smartshare.MainActivity` |
 | 已卸载（包保留） | 优酷 `com.cibn.tv` 14.0.1.2、爱奇艺 `com.gitvdemo.video` 17.0.0.224560 | | 启动触发 dex2oat 反复 ANR / 过重 |
 
-说明：三个视频包都**没有声明 `LEANBACK_LAUNCHER`**，靠 `config.xml` 的 `dock_apps` / `library_apps` 预置；桌面 Dock 顺序即 `dock_apps` 顺序。
+说明：三个视频包都**没有声明 `LEANBACK_LAUNCHER`**，靠 `config.xml` 的 `dock_apps` / `library_apps` 预置；桌面 Dock 顺序即 `dock_apps` 顺序，最终为 **腾讯 → 芒果 → 央视频 → 无线投屏**（`电视设置` 为桌面固定入口，不在数组里）。
+
+### 系统「无线投屏」被停用的恢复
+- 现象：`dumpsys package com.xiaomi.mitv.smartshare` 显示 `enabled=2`（`lastDisabledCaller=com.mitv.tvhome`），应用列表里没有它；`pm enable com.xiaomi.mitv.smartshare` 报 `uid 1000` 权限错误。
+- 处理：`scripts/tv.sh restore-sysapp com.xiaomi.mitv.smartshare` —— `adb pull /data/app/com.xiaomi.mitv.smartshare-1/base.apk` 后用 `pm install -r` 同版本重装，`enabled` 自动归 0 且可正常启动；本地留一份 `private/apk/smartshare-tv.apk` 便于离线恢复。若 `dock_apps` 加包名后桌面没变化，说明桌面 APK 还没重编（改配置必须重编再装）。
 
 ## Android 6（未 root）限制与事实
 - `cmd package set-home-activity` 不存在；`pm disable-user com.mitv.tvhome`、`pm hide` 被签名保护拒绝；`clearPackagePreferredActivities` 报 `SecurityException`（需 `SET_PREFERRED_APPLICATIONS`）。

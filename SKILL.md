@@ -1,8 +1,8 @@
 ---
 name: mitv-android6-cleanhome
-version: 1.0.0
+version: 1.0.1
 display_name: 小米电视 Android 6 极简桌面改造
-description: 把小米电视（Android 6 / SDK 23，如 MiTV4-ANSM0）改造成 cleanyourtv 极简玻璃桌面并长期维护。覆盖：环境检查与备份、把 minSdk 26 的项目降级到 Android 6 编译、无 root 下用无障碍服务接管 Home 键与开机自动进桌面、预置国产视频应用到 Dock、降动效/动画提速与测速、清理后台进程、应用降级回退。当用户说「给这台/别的电视装极简桌面」「cleanyourtv 适配」「小米电视 Android 6 改造」「开机自动进极简界面」「Home 键回桌面」「电视测速/卡顿排查」时使用。
+description: 把小米电视（Android 6 / SDK 23，如 MiTV4-ANSM0）改造成 cleanyourtv 极简玻璃桌面并长期维护。覆盖：环境检查与备份、把 minSdk 26 的项目降级到 Android 6 编译、无 root 下用无障碍服务接管 Home 键与开机自动进桌面、预置国产视频应用到 Dock、恢复被停用的系统「无线投屏」并加入 Dock、降动效/动画提速与测速、清理后台进程、应用降级回退。当用户说「给这台/别的电视装极简桌面」「cleanyourtv 适配」「小米电视 Android 6 改造」「开机自动进极简界面」「Home 键回桌面」「电视测速/卡顿排查」「恢复小米投屏」时使用。
 agent_created: true
 ---
 
@@ -20,6 +20,7 @@ agent_created: true
 4. **国产 TV 版 APK（腾讯/优酷/爱奇艺/芒果/央视频）不声明 `LEANBACK_LAUNCHER`**，不会自动进桌面应用库；必须写进 `res/values/config.xml` 的 `dock_apps` 和 `library_apps`。
 5. **无线 ADB 在电视重启后自动关闭**，每次重启后要请用户在电视上重开；大包用 `adb push /sdcard/...` + `pm install -r`，不要直接 `adb install`。
 6. 系统后台 `dex2oat`（开机预编译或新装/升级应用后触发）能占 30–60% CPU 并堵住磁盘，期间一切测速都不准，先 `ps | grep dex2oat` 等它结束。
+7. **系统应用被停用（`dumpsys package` 里 `enabled=2/3`）时，`pm enable` / `pm disable` 会被 uid 1000 权限拒绝**；用原包同版本重装即可把 enabled 还原为 0：`adb pull /data/app/<pkg>-1/base.apk` 后 `pm install -r`（小米原生「无线投屏」`com.xiaomi.mitv.smartshare` 就是这样恢复的，随后写进 `dock_apps` 才会显示在极简桌面）。
 
 ## 工作流
 
@@ -45,16 +46,18 @@ agent_created: true
 ### 第 2 步：装机与无障碍接管
 - 安装：`scripts/tv.sh install-apk <apk>`（自动 push + `pm install -r`；升级桌面是安全的，不会移除无障碍启用项）。
 - 装视频应用：`scripts/tv.sh install-apk <apk>` 通用；把包名写入 `config.xml` 的 `dock_apps`、`library_apps` 后**重新编译安装桌面**（改配置必须重编，`run-as` 写 `files/library_apps.txt` 在 Android 6 受限）。
+- 恢复被停用的系统应用（如无线投屏）：`scripts/tv.sh restore-sysapp <pkg>`（pull 原包 → `pm install -r` → enabled 归 0），再把它加入 `dock_apps`/`library_apps` 重编桌面；最终 Dock 示例为 腾讯 / 芒果 / 央视频 / 无线投屏。
 - 启用 Home 接管：`scripts/tv.sh enable-a11y`（把 `com.gathin.tvhome/.HomeKeyService` 追加进 `enabled_accessibility_services` 并确保 `accessibility_enabled=1`），然后 `scripts/tv.sh status` 确认 `dumpsys accessibility` 出现 `Service[label=主页键 ...]`。
 - 验证：
   - 开机冷启动：重启后不碰遥控器，等系统起来后应自动进极简桌面；日志 `run-as com.gathin.tvhome cat files/cleanhome.log` 应出现 `bootAttempt #0 home opened` → `bootCatch stop (ours)`。**不要为了测冷启去 force-stop 桌面。**
   - Home 键：请用户用实体遥控器按 Home，日志出现 `key KEYCODE_HOME dev=… scan=102` 且约 200ms 后 `main resumed=true`，即按下即接管成功（本例 208ms，改前约 5 秒且闪原桌面）。
   - 若用户按 Home 仍先闪原桌面约 5 秒再跳回，说明走的是旧「窗口事件」路径，检查 `home_long_press_home` 是否 true、`keyFilter` 是否生效、以及服务是否真的绑定。
+  - 覆盖安装新版桌面（`pm install -r`）后，`enabled_accessibility_services` 保持不变；服务会重新绑定，`cleanhome.log` 出现新的 `service connected` 与 `config stockActivities=1 … keyFilter=true longPress=true` 即恢复接管。
 
 ### 第 3 步：提速配置
 - 系统动画：`adb shell settings put global window_animation_scale 0.5`、`transition_animation_scale 0.5`、`animator_duration_scale 0.5`（属性动画原本常是 1.0）。
 - 桌面 `reduced_motion=true`（5 帧内收敛、动画 ≤90ms、无入场、滚动直达、焦点不再建硬件层），玻璃观感不变；如用户要保留完整动效再改回 `false`。
-- 应用精简：1GB 内存的电视只留 3 个常用视频应用（本例最终保留：腾讯 `com.ktcp.svideo`、芒果 `com.starcor.mango`、央视频 `com.newtv.cboxtv`）；不用的卸载（`pm uninstall`，安装包留在 `private/apk/` 可回装），**用户明确同意再删**。
+- 应用精简：1GB 内存的电视只留 3 个常用视频应用（本例最终保留：腾讯 `com.ktcp.svideo`、芒果 `com.starcor.mango`、央视频 `com.newtv.cboxtv`；另加系统「无线投屏」`com.xiaomi.mitv.smartshare` 共 4 个 Dock 图标）；不用的卸载（`pm uninstall`，安装包留在 `private/apk/` 可回装），**用户明确同意再删**。
 
 ### 第 4 步：测速验收
 执行 `scripts/tv.sh speedtest`（或读 `references/device-notes.md` 的「基线数据」对照）：
@@ -73,4 +76,4 @@ agent_created: true
 - `references/code-changes.md`：11 个改动文件的逐项说明与易错点。
 - `references/device-notes.md`：MiTV4-ANSM0 设备基线、Android 6 限制、实测数据、应用包名与版本。
 - `assets/cleanyourtv-android6.patch`：对上游 `cleanyourtv-living` 的完整 diff。
-- `scripts/tv.sh`：连接/预检/备份/安装/启用无障碍/清后台/测速/降级/状态 一条命令搞定。
+- `scripts/tv.sh`：连接/预检/备份/安装/恢复系统应用/启用无障碍/清后台/测速/降级/状态 一条命令搞定（恢复系统应用：`restore-sysapp <pkg>`）。

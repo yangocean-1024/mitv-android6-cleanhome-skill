@@ -7,6 +7,7 @@
 #   status                focus, a11y bound?, mem, launcher/service state
 #   install-apk <apk>     push to /sdcard and pm install -r (large APKs safe)
 #   downgrade <apk>       push and pm install -r -d (keeps data)
+#   restore-sysapp <pkg>  pull /data/app/<pkg>-*/base.apk and pm install -r it (re-enables disabled system app, e.g. com.xiaomi.mitv.smartshare)
 #   enable-a11y           add com.gathin.tvhome/.HomeKeyService to enabled list (idempotent)
 #   clean-apps            force-stop the three kept video apps (never the launcher!)
 #   speedtest             print launch/warm timings + memory + top
@@ -23,6 +24,7 @@ PKG_HOME="com.gathin.tvhome"
 PKG_MANGO="com.starcor.mango"
 PKG_TENCENT="com.ktcp.svideo"
 PKG_CCTV="com.newtv.cboxtv"
+PKG_CAST="com.xiaomi.mitv.smartshare"
 A11Y_COMP="$PKG_HOME/.HomeKeyService"
 
 sh_adb() { "$ADB" "$@"; }
@@ -79,8 +81,8 @@ case "${1:-}" in
     echo "setting: $("$ADB" shell settings get secure enabled_accessibility_services | tr -d '\r' | tr ':' '\n' | grep -c 'gathin.tvhome')"
     echo "mem   : $("$ADB" shell cat /proc/meminfo | grep MemAvailable | tr -d '\r')"
     echo "dex2oat: $("$ADB" shell ps 2>/dev/null | grep -c dex2oat)"
-    for p in $PKG_HOME $PKG_TENCENT $PKG_MANGO $PKG_CCTV; do
-      echo "$p: $("$ADB" shell dumpsys package $p 2>/dev/null | grep versionName | head -1 | tr -d ' ')"
+    for p in $PKG_HOME $PKG_TENCENT $PKG_MANGO $PKG_CCTV $PKG_CAST; do
+      echo "$p: $("$ADB" shell dumpsys package $p 2>/dev/null | grep versionName | head -1 | tr -d ' ') $("$ADB" shell dumpsys package $p 2>/dev/null | grep -m1 'enabled=' | sed 's/.*\(enabled=[0-9]*\).*/\1/' | tr -d '\r')"
     done
     ;;
   install-apk|downgrade)
@@ -93,6 +95,21 @@ case "${1:-}" in
       "$ADB" shell pm install -r /sdcard/_cyt_update.apk 2>&1 | tail -2
     fi
     "$ADB" shell rm -f /sdcard/_cyt_update.apk
+    ;;
+  restore-sysapp)
+    need_device
+    PKG="${2:-}"
+    [ -n "$PKG" ] || { echo "usage: $0 restore-sysapp <package>"; exit 1; }
+    echo "before: $("$ADB" shell dumpsys package "$PKG" 2>/dev/null | grep -m1 'enabled=' | tr -d '\r')"
+    APK="$("$ADB" shell "ls /data/app/${PKG}-*/base.apk 2>/dev/null | head -1" | tr -d '\r')"
+    [ -n "$APK" ] || { echo "base.apk not found under /data/app for $PKG"; exit 1; }
+    mkdir -p private/apk
+    SAVE="private/apk/${PKG}-restore.apk"
+    "$ADB" pull "$APK" "$SAVE" 2>&1 | tail -1
+    "$ADB" push "$SAVE" /sdcard/_cyt_restore.apk 2>&1 | tail -1
+    "$ADB" shell pm install -r /sdcard/_cyt_restore.apk 2>&1 | tail -2
+    "$ADB" shell rm -f /sdcard/_cyt_restore.apk
+    echo "after : $("$ADB" shell dumpsys package "$PKG" 2>/dev/null | grep -m1 'enabled=' | tr -d '\r')"
     ;;
   enable-a11y)
     need_device
@@ -152,6 +169,6 @@ case "${1:-}" in
     "$ADB" shell dumpsys activity activities 2>/dev/null | grep mFocusedActivity | head -1
     ;;
   *)
-    sed -n '2,16p' "$0"
+    sed -n '2,18p' "$0"
     ;;
 esac

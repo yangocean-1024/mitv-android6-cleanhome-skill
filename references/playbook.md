@@ -33,6 +33,7 @@ bash $TV install-apk private/apk/mango-tv.apk
 ```
 - 国产 TV 版不声明 LEANBACK_LAUNCHER → 必须写进 `config.xml` 两个数组并重编桌面。
 - 桌面重装（`pm install -r`）安全，不影响无障碍启用列表。
+- 恢复被停用的系统应用（例：小米无线投屏）：`bash $TV restore-sysapp com.xiaomi.mitv.smartshare`，确认 `enabled=0` 后把它加入 `config.xml` 的 `dock_apps` / `library_apps` 并重编安装桌面。
 
 ## 阶段 3：启用 Home 接管与开机接管
 ```bash
@@ -58,7 +59,7 @@ done
 $ADB uninstall com.cibn.tv        # 优酷
 $ADB uninstall com.gitvdemo.video # 爱奇艺
 ```
-安装包统一归档在 `private/apk/`（tencent-tv / youku-tv / iqiyi-tv / mango-tv / cctv-tv），便于回装。
+安装包统一归档在 `private/apk/`（tencent-tv / youku-tv / iqiyi-tv / mango-tv / cctv-tv / smartshare-tv），便于回装。
 
 ## 阶段 5：测速验收
 ```bash
@@ -84,6 +85,8 @@ bash $TV speedtest
 | 后台占用高 | `clean-apps`；`dumpsys jobscheduler | grep -i <pkg>` | 腾讯保活清不掉属正常；其余 3 个可用 `clean-apps` 清理 |
 | 桌面滑动卡 | `dumpsys gfxinfo com.gathin.tvhome`、动画缩放、reduced_motion | 确认 0.5 缩放 + `reduced_motion=true`；清后台 |
 | 无线 ADB 连不上 | 电视是否重启/休眠 | 电视上重开无线 ADB；必要时 `adb kill-server` 重连 |
+| 系统应用（投屏/设置）不见了 | `dumpsys package <pkg> | grep enabled=` | `enabled=2/3` → `bash $TV restore-sysapp <pkg>` 用原包重装；确需有它进 Dock 就加进 `dock_apps` 重编桌面 |
+| 加进 `dock_apps` 但 Dock 没出现 | 装的是不是重编后的 APK、包名是否拼对 | 重编并 `install-apk`；`pm list packages | grep <pkg>` 确认存在 |
 
 ## 回退
 - 关闭 Home 接管：设置 → 无障碍 → 关闭「主页键」；或 `settings put secure enabled_accessibility_services <基准备份里的原值>`（`private/backups/.../a11y-services.txt`）。
