@@ -1,6 +1,6 @@
 # 代码改动清单（Android 6 兼容分支）
 
-完整 diff 见 `assets/cleanyourtv-android6.patch`（基于 2026-12-28 上游 `main`，14 个文件、约 +272/-43 行）。
+完整 diff 见 `assets/cleanyourtv-android6.patch`（基于 2026-12-29 上游 `main`，15 个文件、约 +305/-51 行）。
 应用方式：在仓库根目录 `git apply -p1 <skill>/assets/cleanyourtv-android6.patch`；上游有更新时按本文件逐条手工合并。
 
 ## 1. `launcher/app/build.gradle`
@@ -51,10 +51,15 @@
 - `CleanBootReceiver.java`：加日志与 AlarmManager 三段延迟（2.5s/5.5s/9s）拉起桌面。**在 Android 6 上因包 `stopped=true` 收不到 `BOOT_COMPLETED`，实际不生效**，保留仅为兼容与新系统兜底。
 
 ## 7. 动态壁纸分辨率适配（720p 弱机）
-- `VideoWallpaper.java`：`is4k(width,height,rotation)` → `validVideo(...)`，门槛从 `>=3840×2160` 降为 `>=1280×720`（仍限横屏、≤4096×2304、旋转 0/180）；`verified4k(File)` → `verifiedVideo(File)`，播放前 `onPreparedListener` 也改调 `validVideo`。
-- `VideoWallpaperActivity.java`：`verifyAndUse()` 改调 `verifiedVideo()`。
-- `values-zh-rCN/clean_strings.xml`：标题「4K 动态壁纸」→「动态壁纸」，导入「导入本地视频」，提示「至少 1280 × 720 的横屏视频」。
+- `VideoWallpaper.java`：
+  - `is4k(width,height,rotation)` → `validVideo(...)`，门槛从 `>=3840×2160` 改为 `width>=640 && height>=360 && width<=4096 && height<=2304 && width>=height && rotation%180==0`（下限 640×360 是因为 MiTV4-ANSM0 的 `MediaMetadataRetriever` 把 1280×720 报成 640×360；`MediaPlayer` 实际仍按 1280×720 解码）。`verified4k(File)` → `verifiedVideo(File)`，`onPreparedListener` 也改调 `validVideo`。
+  - `directory(c)`：`getExternalFilesDir(null)` 为 null 时回退 `/sdcard/Android/data/<pkg>/files`，并 `mkdirs()`。
+  - 日志（tag `TvHome.Video`）：`verify <name> WxH rot=… -> bool`（含异常栈）、`<slot> start choice='…' file=bool`、`<slot> surfaceCreated active=… failed=…`、`<slot> playing WxH`、`<slot> released`。
+- `VideoWallpaperActivity.java`：`verifyAndUse()` 改调 `verifiedVideo()`；`pick()` 增加 `pick <slot> dir=… files=N` 日志。
+- `AndroidManifest.xml`：声明 `READ_EXTERNAL_STORAGE` / `WRITE_EXTERNAL_STORAGE`。Android 6 的媒体挂载对无此权限的应用按 other 权限计算，`Android/data/<pkg>` 目录是 `771 root:sdcard_rw`，不授权时 `listFiles()` 直接返回 null → 候选列表只剩「关闭 / 导入本地视频」。安装后 `pm grant`（`scripts/tv.sh grant-storage`）。
+- `values-zh-rCN/clean_strings.xml` / `values/clean_strings.xml`：标题「4K 动态壁纸」→「动态壁纸 / Video wallpapers」，导入「导入本地视频 / Import local video」，提示改为横屏 720p～4K。
 - 原因：Android 6 / 1GB RAM / 720p 输出的电视硬解 4K 不可靠，且 4K 素材体积大；720p 轻量循环（样例 2.3MB / 12s）只占一个 SurfaceView + MediaPlayer，静音、无唤醒锁，离开桌面自动释放。
+- 验收注意：视频走 HWC 硬件叠加层，`screencap` 截不到（黑）；用 `home playing 1280x720` 日志 + `dumpsys SurfaceFlinger` 的 HWC `SurfaceView` 层判断。
 
 ## 构建
 ```bash

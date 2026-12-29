@@ -52,8 +52,10 @@
 - 安装大包用 `adb push /sdcard/x.apk` + `pm install -r`；直接 `adb install` 在无线 ADB 下易卡 offline（需重启电视恢复）。
 
 ## 动态壁纸（Android 6 适配）
-- 上游要求 3840×2160 横屏 MP4；本 skill 补丁（`v1.0.2`）放宽到 ≥1280×720 横屏 MP4。
+- 上游要求 3840×2160 横屏 MP4；本 skill 补丁（`v1.0.2`）放宽到横屏 MP4（640×360～4096×2304）。**本机 `MediaMetadataRetriever` 报的尺寸是真实的一半**（1280×720 → `640x360`，见日志 `verify … 640x360`），但 `MediaPlayer` 实际以 `1280x720` 解码（日志 `home playing 1280x720`、`SurfaceFlinger` HWC 层 1280×720）。
 - 目录：`/sdcard/Android/data/com.gathin.tvhome/files/dynamic-wallpapers/`，选择项存在 `shared_prefs/video_wallpaper.xml` 的 `home` / `clock` 键。
-- 样例：`assets/sample-blue-silk-720p.mp4`（蓝黑基调）与 `assets/sample-green-silk-720p.mp4`（绿黑基调），自生成 1280×720、12s、20fps、H.264、约 2.3MB 无缝循环流光；可用 `scripts/gen-flow-wallpaper.swift <blue|green> <out.mp4>` 重新生成。
+- 权限：桌面 Manifest 声明了 `READ/WRITE_EXTERNAL_STORAGE`，安装后须 `pm grant`（`scripts/tv.sh grant-storage`）；不授权时 `listFiles()` 返回空，壁纸推得进去但列表里看不见。`import` 需要系统文档选择器，本 TV 没有，点「导入本地视频」无反应。
+- 推文件：`scripts/tv.sh wallpaper <mp4>` 会先 push 到 `/sdcard/_cyt_wallpaper.mp4`，再 `run-as com.gathin.tvhome cp` 到目标目录并核对 md5；直接 `adb push` 覆盖已有文件在本机曾出现「推成功但内容没变」。
+- 样例：`assets/sample-blue-silk-720p.mp4`（蓝黑基调）与 `assets/sample-green-silk-720p.mp4`（绿黑基调），自生成 1280×720、12s、20fps、H.264、约 2.3MB 无缝循环流光；可用 `scripts/gen-flow-wallpaper.swift <blue|green> <out.mp4>` 重新生成。另有 AI 生成人物动画的循环化脚本参考 `/tmp/make_loop.swift` 的做法（AVAssetReader 解码 → CGContext 交叉淡入 0.5s → AVAssetWriter 重编码）。
 - 播放机制：`VideoWallpaper` 独立 `SurfaceView` + `MediaPlayer`，静音、循环、无唤醒锁，离开页面即停；主页 12% 暗幕、时钟屏 30%。
-- 电视实测状态：待用户在电视上重开无线 ADB 后安装验证（APK 与素材已编译/生成完毕）。
+- 电视实测（2026-12-29 13:30）：桌面 APK 3.6MB（`lastUpdateTime 13:30:45`，`versionName 3.0-living.1`），蓝黑流光主页壁纸 `blue-silk-720p.mp4` 选中并播放成功：`verify … 640x360 -> true` → `home start choice='blue-silk-720p.mp4' file=true` → `surfaceCreated` → `home playing 1280x720`；`dumpsys SurfaceFlinger` 见 HWC 层 `SurfaceView` 1280×720；`MemAvailable`≈362MB / `Used`≈450MB，`mediaserver` CPU≈3%，桌面无崩溃。注意 `screencap` 截不到视频层（黑），只能靠日志 + HWC 层确认。

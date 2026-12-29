@@ -8,7 +8,9 @@
 #   install-apk <apk>     push to /sdcard and pm install -r (large APKs safe)
 #   downgrade <apk>       push and pm install -r -d (keeps data)
 #   restore-sysapp <pkg>  pull /data/app/<pkg>-*/base.apk and pm install -r it (re-enables disabled system app, e.g. com.xiaomi.mitv.smartshare)
-#   wallpaper <mp4>       push a 720p+ landscape MP4 to the launcher's dynamic-wallpapers dir, then open the picker
+#   grant-storage         pm grant READ/WRITE_EXTERNAL_STORAGE to the launcher (Android 6 needs it to list its own
+#                         dynamic-wallpapers dir; without it the picker shows no files)
+#   wallpaper <mp4>       push a landscape MP4 (>=720p) into the launcher's dynamic-wallpapers dir via run-as, vary md5
 #   enable-a11y           add com.gathin.tvhome/.HomeKeyService to enabled list (idempotent)
 #   clean-apps            force-stop the three kept video apps (never the launcher!)
 #   speedtest             print launch/warm timings + memory + top
@@ -85,6 +87,9 @@ case "${1:-}" in
     for p in $PKG_HOME $PKG_TENCENT $PKG_MANGO $PKG_CCTV $PKG_CAST; do
       echo "$p: $("$ADB" shell dumpsys package $p 2>/dev/null | grep versionName | head -1 | tr -d ' ') $("$ADB" shell dumpsys package $p 2>/dev/null | grep -m1 'enabled=' | sed 's/.*\(enabled=[0-9]*\).*/\1/' | tr -d '\r')"
     done
+    echo "storage: $("$ADB" shell dumpsys package $PKG_HOME 2>/dev/null | grep -m1 'READ_EXTERNAL_STORAGE: granted' | tr -d ' \r')"
+    echo "wallpref: $("$ADB" shell run-as $PKG_HOME cat shared_prefs/video_wallpaper.xml 2>/dev/null | grep -oE '<string name="[a-z]+">[^<]*' | tr '\n' ' ')"
+    echo "videolog: $("$ADB" shell logcat -d 2>/dev/null | grep 'TvHome.Video' | tail -1)"
     ;;
   install-apk|downgrade)
     need_device
@@ -112,17 +117,28 @@ case "${1:-}" in
     "$ADB" shell rm -f /sdcard/_cyt_restore.apk
     echo "after : $("$ADB" shell dumpsys package "$PKG" 2>/dev/null | grep -m1 'enabled=' | tr -d '\r')"
     ;;
+  grant-storage)
+    need_device
+    "$ADB" shell "pm grant $PKG_HOME android.permission.READ_EXTERNAL_STORAGE; pm grant $PKG_HOME android.permission.WRITE_EXTERNAL_STORAGE" 2>&1 | tail -2
+    "$ADB" shell dumpsys package $PKG_HOME | grep -E 'READ_EXTERNAL_STORAGE: granted|WRITE_EXTERNAL_STORAGE: granted' | tr -d '\r'
+    ;;
   wallpaper)
     need_device
     [ -f "${2:-}" ] || { echo "usage: $0 wallpaper <path-to.mp4> (720p+ landscape H.264)"; exit 1; }
     DIR="/sdcard/Android/data/$PKG_HOME/files/dynamic-wallpapers"
     NAME="$(basename "$2")"
-    "$ADB" shell "mkdir -p '$DIR'"
-    "$ADB" push "$2" "$DIR/$NAME" 2>&1 | tail -1
-    echo "pushed -> $DIR/$NAME"
-    "$ADB" shell "am start -n $PKG_HOME/.VideoWallpaperActivity" >/dev/null 2>&1 \
-      || "$ADB" shell "am start -n $PKG_HOME/.LauncherSettingsActivity" >/dev/null 2>&1
-    echo "On the TV: 简洁桌面设置 → 动态壁纸 → 主页壁纸 → $NAME"
+    SUM="$(md5 -q "$2" 2>/dev/null || md5sum "$2" | awk '{print $1}')"
+    # Write through run-as so the file is created by the launcher's uid; then verify the md5 on the TV.
+    # (adb push straight into the app dir works too once storage is granted, but adb push over an existing
+    #  file sometimes left the old content behind on this TV - delete first or use this path.)
+    "$ADB" shell "mkdir -p '$DIR'" >/dev/null 2>&1
+    "$ADB" push "$2" /sdcard/_cyt_wallpaper.mp4 2>&1 | tail -1
+    "$ADB" shell "run-as $PKG_HOME sh -c 'cp /sdcard/_cyt_wallpaper.mp4 $DIR/$NAME'" 2>&1 | tail -1
+    "$ADB" shell "rm -f /sdcard/_cyt_wallpaper.mp4"
+    GOT="$("$ADB" shell "md5sum '$DIR/$NAME' 2>/dev/null || md5 '$DIR/$NAME'" | awk '{print $1}' | tr -d '\r')"
+    echo "pushed -> $DIR/$NAME (md5 ${GOT:-?} / local $SUM)"
+    echo "If the picker lists no files run: $0 grant-storage  (Android 6 masks 'other' read on the media mount)"
+    echo "On the TV: 简洁桌面设置 → 动态壁纸 → 主页壁纸 → $NAME; back on Home check: logcat | grep TvHome.Video  =>  home playing 1280x720"
     ;;
   enable-a11y)
     need_device
@@ -182,6 +198,6 @@ case "${1:-}" in
     "$ADB" shell dumpsys activity activities 2>/dev/null | grep mFocusedActivity | head -1
     ;;
   *)
-    sed -n '2,19p' "$0"
+    sed -n '2,18p' "$0"
     ;;
 esac

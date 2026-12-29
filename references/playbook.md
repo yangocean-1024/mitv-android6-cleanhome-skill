@@ -63,13 +63,21 @@ $ADB uninstall com.gitvdemo.video # 爱奇艺
 
 ## 阶段 4.5：动态壁纸（可选）
 ```bash
-# 推 720p 无缝循环 MP4 到桌面外部文件目录，再打开设置页选取
+# 1) 一次：给桌面存储权限（否则壁纸候选列表是空的，只有「关闭/导入本地视频」）
+bash $TV grant-storage
+# 2) 推 720p 无缝循环 MP4（经 run-as 写进桌面自己的目录并校验 md5）
 bash $TV wallpaper assets/sample-blue-silk-720p.mp4   # 绿黑基调可换 sample-green-silk-720p.mp4
-# 在电视上：简洁桌面设置 → 动态壁纸 → 主页壁纸（也可设「待机时钟壁纸」）→ 选文件名
+# 3) 在电视上：简洁桌面设置 → 动态壁纸 → 主页壁纸（也可设「待机时钟壁纸」）→ 选文件名
+# 4) 验收
+adb logcat -d | grep TvHome.Video      # 期望见 home playing 1280x720
+bash $TV status                        # wallpref / videolog 两行直接给出结果
 ```
-- 必须先用带 `VideoWallpaper` 补丁的桌面 APK（补丁已把 4K 校验放宽到 720p），否则会出现「请选择至少 3840×2160 的横屏视频」。
+- 必须先用带 `VideoWallpaper` 补丁的桌面 APK（补丁已把 4K 校验放宽到 640×360～4K 横屏），否则会出现「请选择至少 3840×2160 的横屏视频」。
 - 视频要求：横屏 H.264 MP4、≥1280×720、≤3MB、10–15s 无缝循环，避免 4K/高码率/长视频拖垮 1GB 内存。
-- 播放时静音循环，主页叠加 12% 暗幕、时钟屏 30%；日志 `logcat -d | grep TvHome.Video` 应出现 `home playing 1280x720`；用 `dumpsys meminfo com.gathin.tvhome` 与 `top` 检查内存/CPU。
+- 播放时静音循环，主页叠加 12% 暗幕、时钟屏 30%；日志 `logcat -d | grep TvHome.Video` 应出现 `home playing 1280x720`；用 `dumpsys meminfo` 与 `top` 检查内存/CPU（实测 `MemAvailable`≈360–400MB，`mediaserver`≈3%，桌面前台正常）。
+- **验收别只看截图**：视频走 HWC 硬件叠加层，`screencap` 截出来是黑的；看 `dumpsys SurfaceFlinger | grep -E 'HWC|SurfaceView'` 里有 `HWC … SurfaceView … 1280x720` 才算真正在渲染。
+- 选完壁纸回到主页若没立刻播放：`am start -n com.gathin.tvhome/.MainActivity` 再触发一次 resume，或重启电视；本 TV 从设置返回会 `recreate()`，偶发 resume 抖动。
+- 电视上没有文档选择器（`DocumentsUI` 缺失），「导入本地视频」点了没反应属正常，只能靠 adb 推文件后在列表里选。
 
 ## 阶段 5：测速验收
 ```bash
@@ -97,7 +105,12 @@ bash $TV speedtest
 | 无线 ADB 连不上 | 电视是否重启/休眠 | 电视上重开无线 ADB；必要时 `adb kill-server` 重连 |
 | 系统应用（投屏/设置）不见了 | `dumpsys package <pkg> | grep enabled=` | `enabled=2/3` → `bash $TV restore-sysapp <pkg>` 用原包重装；确需有它进 Dock 就加进 `dock_apps` 重编桌面 |
 | 加进 `dock_apps` 但 Dock 没出现 | 装的是不是重编后的 APK、包名是否拼对 | 重编并 `install-apk`；`pm list packages | grep <pkg>` 确认存在 |
-| 动态壁纸提示「至少 3840×2160」或播放失败 | 桌面 APK 是否含 `VideoWallpaper` 补丁、视频是否横屏 ≥1280×720 | 套用 v1.0.2 补丁重编安装；`logcat -d | grep TvHome.Video`；改用 720p H.264 短视频 |
+| 动态壁纸提示分辨率不符/播放失败 | `logcat -d \| grep 'TvHome.Video'`（`verify … -> true/false`、`home playing`） | 套用 v1.0.2 补丁重编安装；本机 retriever 报半数尺寸，`640x360` 才算合格；改用 720p H.264 短视频 |
+| 壁纸候选列表只有「关闭/导入本地视频」 | `dumpsys package com.gathin.tvhome \| grep EXTERNAL_STORAGE`；日志 `pick … files=-1` | 没授权 → `bash $TV grant-storage`（必要时重启电视）；文件被推到了却仍为空→确认目录是 `/sdcard/Android/data/com.gathin.tvhome/files/dynamic-wallpapers/` |
+| 选了壁纸但桌面还是黑底，日志无 `home playing` | `cleanhome.log` 是否 `resumed=true` 后又立刻 `resumed=false` | 设置返回触发的 recreate 抖动 → `am start -n com.gathin.tvhome/.MainActivity` 再触发一次 resume，或重启电视 |
+| `screencap` 里壁纸是黑的但日志说在播 | 视频走 HWC 叠加层，截图天然截不到 | 看 `dumpsys SurfaceFlinger \| grep -E 'HWC\|SurfaceView'` 是否有 1280×720 的 SurfaceView；以电视实际画面为准 |
+| `pm install` 卡住不返回 | 电视是否弹了「安装确认」系统弹窗 | `uiautomator dump` 找 `android:id/button1` 的 bounds 后 `input tap` 点确定 |
+| 推送 APK 后安装报 `INSTALL_PARSE_FAILED_NO_CERTIFICATES` | `md5sum /sdcard/_cyt_update.apk` 与本地比 | 先 `rm -f` 再重推并核对 md5（本机覆盖已有文件偶发不生效） |
 
 ## 回退
 - 关闭 Home 接管：设置 → 无障碍 → 关闭「主页键」；或 `settings put secure enabled_accessibility_services <基准备份里的原值>`（`private/backups/.../a11y-services.txt`）。

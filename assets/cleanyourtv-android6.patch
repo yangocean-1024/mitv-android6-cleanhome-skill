@@ -27,10 +27,22 @@ index 6b30509..81f9dae 100644
      implementation 'androidx.dynamicanimation:dynamicanimation:1.0.0'
      // Test only (never in the APK): plain JVM tests for the module card validators, src/test.
 diff --git a/launcher/app/src/main/AndroidManifest.xml b/launcher/app/src/main/AndroidManifest.xml
-index ab647e9..56b00a9 100644
+index ab647e9..e0e740d 100644
 --- a/launcher/app/src/main/AndroidManifest.xml
 +++ b/launcher/app/src/main/AndroidManifest.xml
-@@ -103,6 +103,12 @@
+@@ -27,6 +27,11 @@
+     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
++    <!-- Android 6 (API 23) lets the app list its own external files dir for video wallpapers only when the
++         runtime storage permission is granted (the media mount masks "other" read without it, so a file
++         pushed with adb never shows up in the picker). Granted with pm grant by the install helper. -->
++    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
++    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+ 
+     <queries>
+         <package android:name="com.xiaomi.mitv.hyper.screensaver" />
+@@ -103,6 +108,12 @@
                  <action android:name="android.intent.action.MAIN" />
                  <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
              </intent-filter>
@@ -674,18 +686,34 @@ index 9cc7ccc..10fa2b6 100644
      }
  }
 diff --git a/launcher/app/src/main/java/com/gathin/tvhome/VideoWallpaper.java b/launcher/app/src/main/java/com/gathin/tvhome/VideoWallpaper.java
-index 3e2ca59..64c5c08 100644
+index 3e2ca59..2410bba 100644
 --- a/launcher/app/src/main/java/com/gathin/tvhome/VideoWallpaper.java
 +++ b/launcher/app/src/main/java/com/gathin/tvhome/VideoWallpaper.java
-@@ -27,16 +27,17 @@ final class VideoWallpaper implements SurfaceHolder.Callback {
+@@ -22,24 +22,40 @@ final class VideoWallpaper implements SurfaceHolder.Callback {
+     private MediaPlayer player;
+     private boolean active, failed;
+     private File file;
+-    static File directory(Context c) { return new File(c.getExternalFilesDir(null), "dynamic-wallpapers"); }
++    static File directory(Context c) {
++        File base = c.getExternalFilesDir(null);
++        if (base == null) base = new File("/sdcard/Android/data/" + c.getPackageName() + "/files");
++        File dir = new File(base, "dynamic-wallpapers");
++        if (!dir.isDirectory()) dir.mkdirs();
++        return dir;
++    }
+     static boolean validName(String name) {
          return name != null && !name.isEmpty() && name.length() <= 160 && !name.contains("/")
                  && !name.contains("\\") && !name.contains("..") && name.toLowerCase(Locale.ROOT).endsWith(".mp4");
      }
 -    static boolean is4k(int width, int height, int rotation) {
 -        return width >= 3840 && height >= 2160 && width <= 4096 && height <= 2304
-+    /** Android 6 / 1 GB TVs (720p output) cannot reliably decode 4K: accept 720p..4K landscape MP4. */
++    /**
++     * Android 6 / 1 GB TVs (720p output) cannot reliably decode 4K: accept landscape MP4 up to 4K.
++     * Some Android 6 TV firmwares (MiTV4-ANSM0 on Android 6.0.1) report half the real size from
++     * MediaMetadataRetriever (a 1280x720 file reads back as 640x360), so the floor is 640x360.
++     */
 +    static boolean validVideo(int width, int height, int rotation) {
-+        return width >= 1280 && height >= 720 && width <= 4096 && height <= 2304
++        return width >= 640 && height >= 360 && width <= 4096 && height <= 2304
                  && width >= height && rotation % 180 == 0;
      }
 -    static boolean verified4k(File file) {
@@ -695,11 +723,30 @@ index 3e2ca59..64c5c08 100644
              reader.setDataSource(file.getPath());
              String rotation = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
 -            return is4k(Integer.parseInt(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)),
-+            return validVideo(Integer.parseInt(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)),
-                     Integer.parseInt(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)),
-                     rotation == null ? 0 : Integer.parseInt(rotation));
-         } catch (RuntimeException e) { return false; }
-@@ -94,7 +95,7 @@ final class VideoWallpaper implements SurfaceHolder.Callback {
+-                    Integer.parseInt(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)),
+-                    rotation == null ? 0 : Integer.parseInt(rotation));
+-        } catch (RuntimeException e) { return false; }
++            String w = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
++            String h = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
++            boolean ok = validVideo(Integer.parseInt(w), Integer.parseInt(h), rotation == null ? 0 : Integer.parseInt(rotation));
++            Log.i("TvHome.Video", "verify " + file.getName() + " " + w + "x" + h + " rot=" + rotation + " -> " + ok);
++            return ok;
++        } catch (RuntimeException e) {
++            Log.w("TvHome.Video", "verify failed " + file.getName(), e);
++            return false;
++        }
+         finally { try { reader.release(); } catch (Exception ignored) { } }
+     }
+     static String choice(Context c, String slot) { return c.getSharedPreferences("video_wallpaper", 0).getString(slot, ""); }
+@@ -65,6 +81,7 @@ final class VideoWallpaper implements SurfaceHolder.Callback {
+         stop(); active = true; failed = false;
+         String name = choice(context, slot);
+         File selected = validName(name) ? new File(directory(context), name) : null;
++        Log.i("TvHome.Video", slot + " start choice='" + name + "' file=" + (selected != null && selected.isFile()));
+         if (selected == null || !selected.isFile()) return;
+         file = selected; surface.setVisibility(View.VISIBLE);
+         if (surface.getHolder().getSurface().isValid()) open();
+@@ -94,7 +111,7 @@ final class VideoWallpaper implements SurfaceHolder.Callback {
              next.setVolume(0f, 0f); next.setLooping(true);
              next.setOnPreparedListener(p -> {
                  if (player != p || !active) return;
@@ -708,11 +755,31 @@ index 3e2ca59..64c5c08 100644
                  surface.getHolder().setFixedSize(p.getVideoWidth(), p.getVideoHeight());
                  p.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING); p.start();
                  Log.i("TvHome.Video", slot + " playing " + p.getVideoWidth() + "x" + p.getVideoHeight());
+@@ -109,7 +126,10 @@ final class VideoWallpaper implements SurfaceHolder.Callback {
+             next.prepareAsync();
+         } catch (Exception e) { Log.w("TvHome.Video", "Cannot start local wallpaper", e); fail(); }
+     }
+-    @Override public void surfaceCreated(SurfaceHolder holder) { open(); }
++    @Override public void surfaceCreated(SurfaceHolder holder) {
++        Log.i("TvHome.Video", slot + " surfaceCreated active=" + active + " failed=" + failed);
++        open();
++    }
+     @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
+     @Override public void surfaceDestroyed(SurfaceHolder holder) { release(); }
+ }
 diff --git a/launcher/app/src/main/java/com/gathin/tvhome/VideoWallpaperActivity.java b/launcher/app/src/main/java/com/gathin/tvhome/VideoWallpaperActivity.java
-index 1cfa85d..0692167 100644
+index 1cfa85d..6432558 100644
 --- a/launcher/app/src/main/java/com/gathin/tvhome/VideoWallpaperActivity.java
 +++ b/launcher/app/src/main/java/com/gathin/tvhome/VideoWallpaperActivity.java
-@@ -76,7 +76,7 @@ public final class VideoWallpaperActivity extends Activity {
+@@ -58,6 +58,7 @@ public final class VideoWallpaperActivity extends Activity {
+     private void pick(String slot) {
+         pendingSlot = slot;
+         File[] raw = VideoWallpaper.directory(this).listFiles(f -> f.isFile() && VideoWallpaper.validName(f.getName()));
++        android.util.Log.i("TvHome.Video", "pick " + slot + " dir=" + VideoWallpaper.directory(this) + " files=" + (raw == null ? -1 : raw.length));
+         List<File> files = new ArrayList<>(); if (raw != null) files.addAll(Arrays.asList(raw));
+         files.sort((a,b) -> a.getName().compareToIgnoreCase(b.getName()));
+         List<String> labels = new ArrayList<>(); labels.add(getString(R.string.video_wallpaper_off));
+@@ -76,7 +77,7 @@ public final class VideoWallpaperActivity extends Activity {
      private void verifyAndUse(File file, String slot, boolean imported) {
          busy=true;Toast.makeText(this,R.string.video_wallpaper_loading,Toast.LENGTH_SHORT).show();
          new Thread(() -> {
@@ -722,7 +789,7 @@ index 1cfa85d..0692167 100644
              runOnUiThread(() -> {
                  busy=false; if (isFinishing() || isDestroyed()) return;
 diff --git a/launcher/app/src/main/res/values-zh-rCN/clean_strings.xml b/launcher/app/src/main/res/values-zh-rCN/clean_strings.xml
-index dee477a..b7c240a 100644
+index dee477a..5e7dcfe 100644
 --- a/launcher/app/src/main/res/values-zh-rCN/clean_strings.xml
 +++ b/launcher/app/src/main/res/values-zh-rCN/clean_strings.xml
 @@ -58,15 +58,15 @@
@@ -740,10 +807,33 @@ index dee477a..b7c240a 100644
      <string name="video_wallpaper_hint">主页和待机时钟可以分别选择视频。静音播放，离开页面即停止。</string>
      <string name="video_wallpaper_loading">正在检查视频…</string>
 -    <string name="video_wallpaper_invalid">请选择至少 3840 × 2160 的横屏视频。</string>
-+    <string name="video_wallpaper_invalid">请选择至少 1280 × 720 的横屏视频。</string>
++    <string name="video_wallpaper_invalid">请选择横屏 MP4 视频（720p 及以上，不超过 4K）。</string>
      <string name="video_wallpaper_error">该视频无法播放，已恢复原背景。</string>
      <string name="video_wallpaper_no_picker">这台电视暂无可用的文件选择器。</string>
      <string name="video_wallpaper_done">壁纸已保存</string>
+diff --git a/launcher/app/src/main/res/values/clean_strings.xml b/launcher/app/src/main/res/values/clean_strings.xml
+index 405ab12..9af5944 100644
+--- a/launcher/app/src/main/res/values/clean_strings.xml
++++ b/launcher/app/src/main/res/values/clean_strings.xml
+@@ -58,15 +58,15 @@
+     <string name="clean_mode_aerial_toast">CleanYourTV Home selected. Press Home 3 times for the original TV Home.</string>
+     <string name="clean_mode_failed">Home mode could not be changed. Please try again.</string>
+     <string name="add_app">Add app</string>
+-    <string name="video_wallpaper_title">4K video wallpapers</string>
++    <string name="video_wallpaper_title">Video wallpapers</string>
+     <string name="video_wallpaper_home">Home wallpaper</string>
+     <string name="video_wallpaper_clock">Idle clock wallpaper</string>
+     <string name="video_wallpaper_off">Off</string>
+-    <string name="video_wallpaper_import">Import 4K video</string>
++    <string name="video_wallpaper_import">Import local video</string>
+     <string name="video_wallpaper_empty">No video wallpapers yet</string>
+     <string name="video_wallpaper_hint">Choose separate videos for Home and the idle clock. Silent playback stops when the page is hidden.</string>
+     <string name="video_wallpaper_loading">Checking video…</string>
+-    <string name="video_wallpaper_invalid">Choose a landscape video of at least 3840 × 2160.</string>
++    <string name="video_wallpaper_invalid">Choose a landscape MP4 video (720p or higher, up to 4K).</string>
+     <string name="video_wallpaper_error">This video could not be played. The original background has been restored.</string>
+     <string name="video_wallpaper_no_picker">No file picker is available on this TV.</string>
+     <string name="video_wallpaper_done">Wallpaper saved</string>
 diff --git a/launcher/app/src/main/res/values/config.xml b/launcher/app/src/main/res/values/config.xml
 index 507ad7d..d375fbf 100644
 --- a/launcher/app/src/main/res/values/config.xml
