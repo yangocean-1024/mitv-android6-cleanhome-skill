@@ -50,3 +50,10 @@
 - 腾讯视频 `:upgrade` 进程与 `DaemonJobService` 保活：force-stop 后约 3–5 秒被 JobScheduler 重新拉起，20–30MB 空闲进程常驻，**无 root 清不掉**（`appops`、`pm disable` 均被拒），不要反复强停。
 - 芒果 TV 会**自行下载升级包并静默升级**（`/data/user/0/com.starcor.mango/cache/apk/HunanOTT_*.apk`），升级过程重、新版 7.2.302 打开后跳出 → 回退旧版：`scripts/tv.sh downgrade <mango-old.apk>`（`pm install -r -d` 成功且保留数据）。
 - 安装大包用 `adb push /sdcard/x.apk` + `pm install -r`；直接 `adb install` 在无线 ADB 下易卡 offline（需重启电视恢复）。
+
+## 动态壁纸（Android 6 适配）
+- 上游要求 3840×2160 横屏 MP4；本 skill 补丁（`v1.0.2`）放宽到 ≥1280×720 横屏 MP4。
+- 目录：`/sdcard/Android/data/com.gathin.tvhome/files/dynamic-wallpapers/`，选择项存在 `shared_prefs/video_wallpaper.xml` 的 `home` / `clock` 键。
+- 样例：`assets/sample-red-silk-720p.mp4`（自生成 1280×720、12s、20fps、H.264、2.3MB 无缝循环红金流光，参考用户提供的「动态壁纸」录屏氛围）。
+- 播放机制：`VideoWallpaper` 独立 `SurfaceView` + `MediaPlayer`，静音、循环、无唤醒锁，离开页面即停；主页 12% 暗幕、时钟屏 30%。
+- 电视实测状态：待用户在电视上重开无线 ADB 后安装验证（APK 与素材已编译/生成完毕）。

@@ -1,6 +1,6 @@
 # 代码改动清单（Android 6 兼容分支）
 
-完整 diff 见 `assets/cleanyourtv-android6.patch`（基于 2026-12-28 上游 `main`，11 个文件、约 +260/-34 行）。
+完整 diff 见 `assets/cleanyourtv-android6.patch`（基于 2026-12-28 上游 `main`，14 个文件、约 +272/-43 行）。
 应用方式：在仓库根目录 `git apply -p1 <skill>/assets/cleanyourtv-android6.patch`；上游有更新时按本文件逐条手工合并。
 
 ## 1. `launcher/app/build.gradle`
@@ -49,6 +49,12 @@
 - `GuardKeep.java`：`isUserUnlocked()` → N+ 才调用；`disableSelf()`（API 24）→ N+ 才调用，否则 `stopSelf()`。
 - `GuardRevival.java`：`isUserUnlocked()` → N+ 才调用（两处）。
 - `CleanBootReceiver.java`：加日志与 AlarmManager 三段延迟（2.5s/5.5s/9s）拉起桌面。**在 Android 6 上因包 `stopped=true` 收不到 `BOOT_COMPLETED`，实际不生效**，保留仅为兼容与新系统兜底。
+
+## 7. 动态壁纸分辨率适配（720p 弱机）
+- `VideoWallpaper.java`：`is4k(width,height,rotation)` → `validVideo(...)`，门槛从 `>=3840×2160` 降为 `>=1280×720`（仍限横屏、≤4096×2304、旋转 0/180）；`verified4k(File)` → `verifiedVideo(File)`，播放前 `onPreparedListener` 也改调 `validVideo`。
+- `VideoWallpaperActivity.java`：`verifyAndUse()` 改调 `verifiedVideo()`。
+- `values-zh-rCN/clean_strings.xml`：标题「4K 动态壁纸」→「动态壁纸」，导入「导入本地视频」，提示「至少 1280 × 720 的横屏视频」。
+- 原因：Android 6 / 1GB RAM / 720p 输出的电视硬解 4K 不可靠，且 4K 素材体积大；720p 轻量循环（样例 2.3MB / 12s）只占一个 SurfaceView + MediaPlayer，静音、无唤醒锁，离开桌面自动释放。
 
 ## 构建
 ```bash

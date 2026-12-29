@@ -673,6 +673,77 @@ index 9cc7ccc..10fa2b6 100644
          return Typeface.create(name, Typeface.NORMAL);
      }
  }
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/VideoWallpaper.java b/launcher/app/src/main/java/com/gathin/tvhome/VideoWallpaper.java
+index 3e2ca59..64c5c08 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/VideoWallpaper.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/VideoWallpaper.java
+@@ -27,16 +27,17 @@ final class VideoWallpaper implements SurfaceHolder.Callback {
+         return name != null && !name.isEmpty() && name.length() <= 160 && !name.contains("/")
+                 && !name.contains("\\") && !name.contains("..") && name.toLowerCase(Locale.ROOT).endsWith(".mp4");
+     }
+-    static boolean is4k(int width, int height, int rotation) {
+-        return width >= 3840 && height >= 2160 && width <= 4096 && height <= 2304
++    /** Android 6 / 1 GB TVs (720p output) cannot reliably decode 4K: accept 720p..4K landscape MP4. */
++    static boolean validVideo(int width, int height, int rotation) {
++        return width >= 1280 && height >= 720 && width <= 4096 && height <= 2304
+                 && width >= height && rotation % 180 == 0;
+     }
+-    static boolean verified4k(File file) {
++    static boolean verifiedVideo(File file) {
+         MediaMetadataRetriever reader = new MediaMetadataRetriever();
+         try {
+             reader.setDataSource(file.getPath());
+             String rotation = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
+-            return is4k(Integer.parseInt(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)),
++            return validVideo(Integer.parseInt(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)),
+                     Integer.parseInt(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)),
+                     rotation == null ? 0 : Integer.parseInt(rotation));
+         } catch (RuntimeException e) { return false; }
+@@ -94,7 +95,7 @@ final class VideoWallpaper implements SurfaceHolder.Callback {
+             next.setVolume(0f, 0f); next.setLooping(true);
+             next.setOnPreparedListener(p -> {
+                 if (player != p || !active) return;
+-                if (!is4k(p.getVideoWidth(), p.getVideoHeight(), 0)) { fail(); return; }
++                if (!validVideo(p.getVideoWidth(), p.getVideoHeight(), 0)) { fail(); return; }
+                 surface.getHolder().setFixedSize(p.getVideoWidth(), p.getVideoHeight());
+                 p.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING); p.start();
+                 Log.i("TvHome.Video", slot + " playing " + p.getVideoWidth() + "x" + p.getVideoHeight());
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/VideoWallpaperActivity.java b/launcher/app/src/main/java/com/gathin/tvhome/VideoWallpaperActivity.java
+index 1cfa85d..0692167 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/VideoWallpaperActivity.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/VideoWallpaperActivity.java
+@@ -76,7 +76,7 @@ public final class VideoWallpaperActivity extends Activity {
+     private void verifyAndUse(File file, String slot, boolean imported) {
+         busy=true;Toast.makeText(this,R.string.video_wallpaper_loading,Toast.LENGTH_SHORT).show();
+         new Thread(() -> {
+-            boolean valid=VideoWallpaper.verified4k(file);
++            boolean valid=VideoWallpaper.verifiedVideo(file);
+             if (!valid && imported) file.delete();
+             runOnUiThread(() -> {
+                 busy=false; if (isFinishing() || isDestroyed()) return;
+diff --git a/launcher/app/src/main/res/values-zh-rCN/clean_strings.xml b/launcher/app/src/main/res/values-zh-rCN/clean_strings.xml
+index dee477a..b7c240a 100644
+--- a/launcher/app/src/main/res/values-zh-rCN/clean_strings.xml
++++ b/launcher/app/src/main/res/values-zh-rCN/clean_strings.xml
+@@ -58,15 +58,15 @@
+     <string name="clean_mode_aerial_toast">已切换 CleanYourTV · 再连按 3 下 Home 返回小米原桌面</string>
+     <string name="clean_mode_failed">主页模式切换失败，请重试。</string>
+     <string name="add_app">添加应用</string>
+-    <string name="video_wallpaper_title">4K 动态壁纸</string>
++    <string name="video_wallpaper_title">动态壁纸</string>
+     <string name="video_wallpaper_home">主页壁纸</string>
+     <string name="video_wallpaper_clock">待机时钟壁纸</string>
+     <string name="video_wallpaper_off">关闭</string>
+-    <string name="video_wallpaper_import">导入 4K 视频</string>
++    <string name="video_wallpaper_import">导入本地视频</string>
+     <string name="video_wallpaper_empty">暂无动态壁纸</string>
+     <string name="video_wallpaper_hint">主页和待机时钟可以分别选择视频。静音播放，离开页面即停止。</string>
+     <string name="video_wallpaper_loading">正在检查视频…</string>
+-    <string name="video_wallpaper_invalid">请选择至少 3840 × 2160 的横屏视频。</string>
++    <string name="video_wallpaper_invalid">请选择至少 1280 × 720 的横屏视频。</string>
+     <string name="video_wallpaper_error">该视频无法播放，已恢复原背景。</string>
+     <string name="video_wallpaper_no_picker">这台电视暂无可用的文件选择器。</string>
+     <string name="video_wallpaper_done">壁纸已保存</string>
 diff --git a/launcher/app/src/main/res/values/config.xml b/launcher/app/src/main/res/values/config.xml
 index 507ad7d..d375fbf 100644
 --- a/launcher/app/src/main/res/values/config.xml

@@ -8,6 +8,7 @@
 #   install-apk <apk>     push to /sdcard and pm install -r (large APKs safe)
 #   downgrade <apk>       push and pm install -r -d (keeps data)
 #   restore-sysapp <pkg>  pull /data/app/<pkg>-*/base.apk and pm install -r it (re-enables disabled system app, e.g. com.xiaomi.mitv.smartshare)
+#   wallpaper <mp4>       push a 720p+ landscape MP4 to the launcher's dynamic-wallpapers dir, then open the picker
 #   enable-a11y           add com.gathin.tvhome/.HomeKeyService to enabled list (idempotent)
 #   clean-apps            force-stop the three kept video apps (never the launcher!)
 #   speedtest             print launch/warm timings + memory + top
@@ -111,6 +112,18 @@ case "${1:-}" in
     "$ADB" shell rm -f /sdcard/_cyt_restore.apk
     echo "after : $("$ADB" shell dumpsys package "$PKG" 2>/dev/null | grep -m1 'enabled=' | tr -d '\r')"
     ;;
+  wallpaper)
+    need_device
+    [ -f "${2:-}" ] || { echo "usage: $0 wallpaper <path-to.mp4> (720p+ landscape H.264)"; exit 1; }
+    DIR="/sdcard/Android/data/$PKG_HOME/files/dynamic-wallpapers"
+    NAME="$(basename "$2")"
+    "$ADB" shell "mkdir -p '$DIR'"
+    "$ADB" push "$2" "$DIR/$NAME" 2>&1 | tail -1
+    echo "pushed -> $DIR/$NAME"
+    "$ADB" shell "am start -n $PKG_HOME/.VideoWallpaperActivity" >/dev/null 2>&1 \
+      || "$ADB" shell "am start -n $PKG_HOME/.LauncherSettingsActivity" >/dev/null 2>&1
+    echo "On the TV: 简洁桌面设置 → 动态壁纸 → 主页壁纸 → $NAME"
+    ;;
   enable-a11y)
     need_device
     CUR="$("$ADB" shell settings get secure enabled_accessibility_services | tr -d '\r')"
@@ -169,6 +182,6 @@ case "${1:-}" in
     "$ADB" shell dumpsys activity activities 2>/dev/null | grep mFocusedActivity | head -1
     ;;
   *)
-    sed -n '2,18p' "$0"
+    sed -n '2,19p' "$0"
     ;;
 esac

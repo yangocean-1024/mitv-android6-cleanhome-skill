@@ -61,6 +61,16 @@ $ADB uninstall com.gitvdemo.video # 爱奇艺
 ```
 安装包统一归档在 `private/apk/`（tencent-tv / youku-tv / iqiyi-tv / mango-tv / cctv-tv / smartshare-tv），便于回装。
 
+## 阶段 4.5：动态壁纸（可选）
+```bash
+# 推 720p 无缝循环 MP4 到桌面外部文件目录，再打开设置页选取
+bash $TV wallpaper assets/sample-red-silk-720p.mp4
+# 在电视上：简洁桌面设置 → 动态壁纸 → 主页壁纸（也可设「待机时钟壁纸」）→ 选文件名
+```
+- 必须先用带 `VideoWallpaper` 补丁的桌面 APK（补丁已把 4K 校验放宽到 720p），否则会出现「请选择至少 3840×2160 的横屏视频」。
+- 视频要求：横屏 H.264 MP4、≥1280×720、≤3MB、10–15s 无缝循环，避免 4K/高码率/长视频拖垮 1GB 内存。
+- 播放时静音循环，主页叠加 12% 暗幕、时钟屏 30%；日志 `logcat -d | grep TvHome.Video` 应出现 `home playing 1280x720`；用 `dumpsys meminfo com.gathin.tvhome` 与 `top` 检查内存/CPU。
+
 ## 阶段 5：测速验收
 ```bash
 bash $TV speedtest
@@ -87,6 +97,7 @@ bash $TV speedtest
 | 无线 ADB 连不上 | 电视是否重启/休眠 | 电视上重开无线 ADB；必要时 `adb kill-server` 重连 |
 | 系统应用（投屏/设置）不见了 | `dumpsys package <pkg> | grep enabled=` | `enabled=2/3` → `bash $TV restore-sysapp <pkg>` 用原包重装；确需有它进 Dock 就加进 `dock_apps` 重编桌面 |
 | 加进 `dock_apps` 但 Dock 没出现 | 装的是不是重编后的 APK、包名是否拼对 | 重编并 `install-apk`；`pm list packages | grep <pkg>` 确认存在 |
+| 动态壁纸提示「至少 3840×2160」或播放失败 | 桌面 APK 是否含 `VideoWallpaper` 补丁、视频是否横屏 ≥1280×720 | 套用 v1.0.2 补丁重编安装；`logcat -d | grep TvHome.Video`；改用 720p H.264 短视频 |
 
 ## 回退
 - 关闭 Home 接管：设置 → 无障碍 → 关闭「主页键」；或 `settings put secure enabled_accessibility_services <基准备份里的原值>`（`private/backups/.../a11y-services.txt`）。
