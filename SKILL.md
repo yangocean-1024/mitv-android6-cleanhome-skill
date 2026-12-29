@@ -21,7 +21,7 @@ agent_created: true
 5. **无线 ADB 在电视重启后自动关闭**，每次重启后要请用户在电视上重开；大包用 `adb push /sdcard/...` + `pm install -r`，不要直接 `adb install`。
 6. 系统后台 `dex2oat`（开机预编译或新装/升级应用后触发）能占 30–60% CPU 并堵住磁盘，期间一切测速都不准，先 `ps | grep dex2oat` 等它结束。
 7. **系统应用被停用（`dumpsys package` 里 `enabled=2/3`）时，`pm enable` / `pm disable` 会被 uid 1000 权限拒绝**；用原包同版本重装即可把 enabled 还原为 0：`adb pull /data/app/<pkg>-1/base.apk` 后 `pm install -r`（小米原生「无线投屏」`com.xiaomi.mitv.smartshare` 就是这样恢复的，随后写进 `dock_apps` 才会显示在极简桌面）。
-8. **上游动态壁纸写死要求 4K MP4**（`VideoWallpaper.is4k`）；1GB 内存的 Android 6 电视不宜播 4K，本补丁已放宽到 1280×720～4K 横屏 MP4，并附 720p 无缝循环样例 `assets/sample-red-silk-720p.mp4`。
+8. **上游动态壁纸写死要求 4K MP4**（`VideoWallpaper.is4k`）；1GB 内存的 Android 6 电视不宜播 4K，本补丁已放宽到 1280×720～4K 横屏 MP4，并附 720p 无缝循环样例 `assets/sample-blue-silk-720p.mp4`（蓝黑）/ `sample-green-silk-720p.mp4`（绿黑）。
 
 ## 工作流
 
@@ -59,7 +59,7 @@ agent_created: true
 ### 第 3 步：提速配置
 - 系统动画：`adb shell settings put global window_animation_scale 0.5`、`transition_animation_scale 0.5`、`animator_duration_scale 0.5`（属性动画原本常是 1.0）。
 - 桌面 `reduced_motion=true`（5 帧内收敛、动画 ≤90ms、无入场、滚动直达、焦点不再建硬件层），玻璃观感不变；如用户要保留完整动效再改回 `false`。
-- **动态壁纸（可选）**：桌面内置本地 MP4 壁纸（静音循环、离开页面即停、独立 SurfaceView，不占 UI 纹理）。用 `scripts/tv.sh wallpaper <mp4>` 推到 `/sdcard/Android/data/com.gathin.tvhome/files/dynamic-wallpapers/`，再在「简洁桌面设置 → 动态壁纸」里分别选「主页壁纸」和「待机时钟壁纸」（主页叠加 12% 暗幕、时钟 30%）。弱机建议 720p、≤3MB、10–15s 无缝循环，如 `assets/sample-red-silk-720p.mp4`；不要用 4K 或高码率长视频。
+- **动态壁纸（可选）**：桌面内置本地 MP4 壁纸（静音循环、离开页面即停、独立 SurfaceView，不占 UI 纹理）。用 `scripts/tv.sh wallpaper <mp4>` 推到 `/sdcard/Android/data/com.gathin.tvhome/files/dynamic-wallpapers/`，再在「简洁桌面设置 → 动态壁纸」里分别选「主页壁纸」和「待机时钟壁纸」（主页叠加 12% 暗幕、时钟 30%）。弱机建议 720p、≤3MB、10–15s 无缝循环，如 `assets/sample-blue-silk-720p.mp4`（蓝黑）或 `sample-green-silk-720p.mp4`（绿黑），也可用 `scripts/gen-flow-wallpaper.swift <blue|green> <out.mp4>` 自生成；不要用 4K 或高码率长视频。
 - 应用精简：1GB 内存的电视只留 3 个常用视频应用（本例最终保留：腾讯 `com.ktcp.svideo`、芒果 `com.starcor.mango`、央视频 `com.newtv.cboxtv`；另加系统「无线投屏」`com.xiaomi.mitv.smartshare` 共 4 个 Dock 图标）；不用的卸载（`pm uninstall`，安装包留在 `private/apk/` 可回装），**用户明确同意再删**。
 
 ### 第 4 步：测速验收
@@ -79,5 +79,6 @@ agent_created: true
 - `references/code-changes.md`：11 个改动文件的逐项说明与易错点。
 - `references/device-notes.md`：MiTV4-ANSM0 设备基线、Android 6 限制、实测数据、应用包名与版本。
 - `assets/cleanyourtv-android6.patch`：对上游 `cleanyourtv-living` 的完整 diff（14 个文件）。
-- `assets/sample-red-silk-720p.mp4`：自生成的 720p 12s 无缝循环红金流光动态壁纸样例（2.3MB，可直接 `scripts/tv.sh wallpaper` 使用）。
+- `assets/sample-blue-silk-720p.mp4` / `sample-green-silk-720p.mp4`：自生成的 720p 12s 无缝循环流光动态壁纸样例（蓝黑/绿黑，各约 2.3MB，可直接 `scripts/tv.sh wallpaper` 使用）。
+- `scripts/gen-flow-wallpaper.swift`：AVFoundation 生成脚本（`blue` / `green` 两套配色）。
 - `scripts/tv.sh`：连接/预检/备份/安装/恢复系统应用/动态壁纸/启用无障碍/清后台/测速/降级/状态 一条命令搞定（恢复系统应用：`restore-sysapp <pkg>`；动态壁纸：`wallpaper <mp4>`）。

@@ -64,7 +64,7 @@ $ADB uninstall com.gitvdemo.video # 爱奇艺
 ## 阶段 4.5：动态壁纸（可选）
 ```bash
 # 推 720p 无缝循环 MP4 到桌面外部文件目录，再打开设置页选取
-bash $TV wallpaper assets/sample-red-silk-720p.mp4
+bash $TV wallpaper assets/sample-blue-silk-720p.mp4   # 绿黑基调可换 sample-green-silk-720p.mp4
 # 在电视上：简洁桌面设置 → 动态壁纸 → 主页壁纸（也可设「待机时钟壁纸」）→ 选文件名
 ```
 - 必须先用带 `VideoWallpaper` 补丁的桌面 APK（补丁已把 4K 校验放宽到 720p），否则会出现「请选择至少 3840×2160 的横屏视频」。

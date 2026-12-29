@@ -24,7 +24,8 @@ git clone https://github.com/yangocean-1024/mitv-android6-cleanhome-skill.git \
 - `references/code-changes.md` — 11 个改动文件逐项说明
 - `references/device-notes.md` — 设备基线、限制、实测数据、应用包名
 - `assets/cleanyourtv-android6.patch` — 对上游仓库的补丁（14 个文件）
-- `assets/sample-red-silk-720p.mp4` — 720p 无缝循环红金流光动态壁纸样例
+- `assets/sample-blue-silk-720p.mp4` / `sample-green-silk-720p.mp4` — 蓝黑 / 绿黑基调 720p 无缝循环流光壁纸样例
+- `scripts/gen-flow-wallpaper.swift` — 用 AVFoundation 生成任意时长/色调的循环流光 MP4（`swift scripts/gen-flow-wallpaper.swift blue out.mp4`）
 - `scripts/tv.sh` — 连接/预检/备份/安装/恢复系统应用/动态壁纸/启用无障碍/清后台/测速/降级/状态
 
 ## 注意
